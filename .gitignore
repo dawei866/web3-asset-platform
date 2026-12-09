@@ -1,0 +1,22 @@
+# Go 构建产物
+*.exe
+*.test
+*.out
+
+# 运行时生成（嵌入式 PostgreSQL 数据目录、服务日志）
+pgdata-server/
+server_run.log
+
+# localchain（Hardhat 本地链工具）
+localchain/node_modules/
+localchain/build/
+localchain/cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# 系统文件
+.DS_Store
+Thumbs.db

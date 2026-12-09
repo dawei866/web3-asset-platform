@@ -1,0 +1,54 @@
+# Web3资产业务中台 配置文件
+server:
+  port: 8080
+
+database:
+  dsn: "host=127.0.0.1 user=postgres password=postgres dbname=web3_platform port=5432 sslmode=disable TimeZone=Asia/Shanghai"
+  auto_init: true          # 启动时自动执行 scripts/init.sql 建表（幂等）
+  embedded: true           # 进程内启动 PostgreSQL（本机无需安装数据库；external 时改 false）
+  embedded_port: 54329
+  embedded_data_path: "pgdata-server"  # server 运行数据目录（持久化，重启保留）
+
+redis:
+  addr: ""                 # 留空则使用进程内缓存（幂等去重退化为 DB 唯一约束兜底）
+  password: ""
+  db: 0
+
+jwt:
+  secret: "web3-asset-platform-secret-change-me"
+  expire_hours: 12
+
+chain:
+  driver: eth              # eth=真实 EVM 链（本地 Hardhat devnet 端到端验收）| mock=内置模拟链（回归/异常注入）
+  chain_id: 31337
+  rpc_url: "http://127.0.0.1:8545"  # 本地 Hardhat 节点（npx hardhat node，2s 间隔自动出块）
+  block_poll_seconds: 2    # 本地链快节奏轮询
+  sync_batch_blocks: 50    # 单次同步最大区块数
+  confirm_threshold: 3    # 入账确认数（本地链 3块=6s）
+  final_threshold: 10     # 交易最终不可逆确认数
+  mock_block_interval_ms: 2000 # mock链自动出块间隔（仅mock模式）
+  hot_wallet_address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"  # =Hardhat 账户#0=operator（用户向它转 TestUSDC 即充值）
+  stable_wallet_address: "" # 稳定币结算专户（留空=跳过该维度对账；后续可指定独立地址）
+  operator_private_key: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" # Hardhat 账户#0（合约部署者，持100万TestUSDC）
+  reorg_check: false       # ★Hardhat 模拟链块哈希不稳定（重挖机制），本地链须关闭逐块回滚比对；接 Sepolia 等真实链改回 true
+  contracts:
+    usdc: "0x5FbDB2315678afecb367f032d93F642f64180aa3"      # TestUSDC（本地链部署）
+    rwa_nft: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"   # TestRwaNFT（本地链部署）
+  token_decimals: 6        # 稳定币精度 USDC=6
+
+risk:
+  withdraw_single_limit: "10000"  # 单笔提现限额(USDC)，超过进入人工风控审核
+  withdraw_daily_limit: "100000"  # 单日累计限额
+
+gateway:
+  pending_timeout_minutes: 2      # 广播交易 pending 超时阈值（生产建议 30+）
+  gas_limit: 210000
+  gas_price_wei: 2000000000
+
+alert:
+  webhook_url: ""          # 告警外发 webhook（飞书/钉钉/自建网关），留空=仅进程日志
+
+seed_demo: false           # 首次启动初始化演示数据（角色/账号/账户/余额）；库已初始化后重启请保持 false，避免重复建账
+
+log:
+  level: info
