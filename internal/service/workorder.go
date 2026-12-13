@@ -14,14 +14,14 @@ import (
 	"web3-asset-platform/internal/pkg/u"
 )
 
-// WorkOrderService 统一工单系统
-// 状态机：PENDING → PROCESSING → REVIEW → FINISHED（全程留痕审计）
+// WorkOrderService is the unified work order system.
+// State machine: PENDING → PROCESSING → REVIEW → FINISHED (full audit trail)
 type WorkOrderService struct {
 	db       *gorm.DB
 	notifier notify.Notifier
 }
 
-// NewWorkOrderService 构造（notifier: 工单告警外发，nil=仅日志）
+// NewWorkOrderService constructs the service (notifier: work order alert delivery, nil=log only).
 func NewWorkOrderService(db *gorm.DB, notifier notify.Notifier) *WorkOrderService {
 	if notifier == nil {
 		notifier = notify.LoggerNotifier{}
@@ -29,7 +29,7 @@ func NewWorkOrderService(db *gorm.DB, notifier notify.Notifier) *WorkOrderServic
 	return &WorkOrderService{db: db, notifier: notifier}
 }
 
-// CreateParam 工单创建参数
+// CreateParam carries work order creation parameters
 type CreateParam struct {
 	WorkType    string // FUND_DIFF/WITHDRAW_FAIL/BLOCK_ROLLBACK/RWA_REDEEM_FAIL/RISK_ALERT
 	BizType     string
@@ -37,7 +37,7 @@ type CreateParam struct {
 	Description string
 }
 
-// Create 新建工单（系统自动触发或人工创建）
+// Create creates a new work order (system-triggered or manually created).
 func (s *WorkOrderService) Create(operatorID int64, p CreateParam) (*model.WorkOrder, error) {
 	wo := model.WorkOrder{
 		OrderNo:        u.GenOrderNo(u.PrefixWorkOrder),
@@ -51,12 +51,12 @@ func (s *WorkOrderService) Create(operatorID int64, p CreateParam) (*model.WorkO
 	if err := s.db.Create(&wo).Error; err != nil {
 		return nil, err
 	}
-	// 差异/告警类工单创建即外发通知（可观测性：对账不平、回滚、超时、风控预警）
-	s.notifier.Notify("工单["+wo.WorkType+"]", wo.Description)
+	// difference/alert work orders notify immediately on creation (observability: reconciliation imbalance, rollback, timeout, risk alerts)
+	s.notifier.Notify("Work order ["+wo.WorkType+"]", wo.Description)
 	return &wo, nil
 }
 
-// List 工单分页查询
+// List queries work orders with pagination.
 func (s *WorkOrderService) List(status, workType string, pageNum, pageSize int) (int64, []model.WorkOrder, error) {
 	q := s.db.Model(&model.WorkOrder{})
 	if status != "" {
@@ -74,17 +74,17 @@ func (s *WorkOrderService) List(status, workType string, pageNum, pageSize int) 
 	return total, list, err
 }
 
-// Get 工单详情
+// Get returns work order details.
 func (s *WorkOrderService) Get(id int64) (*model.WorkOrder, error) {
 	var wo model.WorkOrder
 	err := s.db.First(&wo, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, e.New(e.CodeNotFound, "工单不存在")
+		return nil, e.New(e.CodeNotFound, "Work order not found")
 	}
 	return &wo, err
 }
 
-// Handle 工单处理：PENDING→PROCESSING（受理处理）
+// Handle processes a work order: PENDING→PROCESSING (accept and process)
 func (s *WorkOrderService) Handle(id, operatorID int64, note string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var wo model.WorkOrder
@@ -92,18 +92,18 @@ func (s *WorkOrderService) Handle(id, operatorID int64, note string) error {
 			return err
 		}
 		if wo.Status != model.WorkOrderPending && wo.Status != model.WorkOrderProcessing {
-			return e.New(e.CodeStatusInvalid, "工单状态不允许处理: "+wo.Status)
+			return e.New(e.CodeStatusInvalid, "Work order status does not allow processing: "+wo.Status)
 		}
 		return tx.Model(&wo).Updates(map[string]interface{}{
 			"status":          model.WorkOrderProcessing,
 			"handle_operator": operatorID,
-			"handle_note":     appendNote(wo.HandleNote, "处理", operatorID, note),
+			"handle_note":     appendNote(wo.HandleNote, "handled", operatorID, note),
 			"update_time":     gorm.Expr("now()"),
 		}).Error
 	})
 }
 
-// SubmitReview 提交复核：PROCESSING→REVIEW
+// SubmitReview submits for review: PROCESSING→REVIEW
 func (s *WorkOrderService) SubmitReview(id, operatorID int64, note string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var wo model.WorkOrder
@@ -111,18 +111,18 @@ func (s *WorkOrderService) SubmitReview(id, operatorID int64, note string) error
 			return err
 		}
 		if wo.Status != model.WorkOrderProcessing {
-			return e.New(e.CodeStatusInvalid, "工单状态不允许提交复核: "+wo.Status)
+			return e.New(e.CodeStatusInvalid, "Work order status does not allow submitting for review: "+wo.Status)
 		}
 		return tx.Model(&wo).Updates(map[string]interface{}{
 			"status":          model.WorkOrderReview,
 			"handle_operator": operatorID,
-			"handle_note":     appendNote(wo.HandleNote, "提交复核", operatorID, note),
+			"handle_note":     appendNote(wo.HandleNote, "submitted for review", operatorID, note),
 			"update_time":     gorm.Expr("now()"),
 		}).Error
 	})
 }
 
-// ReviewFinish 复核完结：REVIEW→FINISHED
+// ReviewFinish finishes after review: REVIEW→FINISHED
 func (s *WorkOrderService) ReviewFinish(id, operatorID int64, note string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var wo model.WorkOrder
@@ -130,21 +130,21 @@ func (s *WorkOrderService) ReviewFinish(id, operatorID int64, note string) error
 			return err
 		}
 		if wo.Status != model.WorkOrderReview {
-			return e.New(e.CodeStatusInvalid, "工单状态不允许复核完结: "+wo.Status)
+			return e.New(e.CodeStatusInvalid, "Work order status does not allow review completion: "+wo.Status)
 		}
 		return tx.Model(&wo).Updates(map[string]interface{}{
 			"status":          model.WorkOrderFinished,
 			"review_operator": operatorID,
-			"handle_note":     appendNote(wo.HandleNote, "复核完结", operatorID, note),
+			"handle_note":     appendNote(wo.HandleNote, "review finished", operatorID, note),
 			"update_time":     gorm.Expr("now()"),
 		}).Error
 	})
 }
 
-// appendNote 工单留痕：操作人/操作类型/备注 追加到处理记录
+// appendNote keeps the work order audit trail: appends operator/action type/remark to the handling record
 func appendNote(old, action string, operatorID int64, note string) string {
 	stamp := time.Now().Format("2006-01-02 15:04:05")
-	line := "[" + stamp + "][" + action + " 操作人#" + fmt.Sprintf("%d", operatorID) + "] " + note
+	line := "[" + stamp + "][" + action + " operator #" + fmt.Sprintf("%d", operatorID) + "] " + note
 	if old == "" {
 		return line
 	}

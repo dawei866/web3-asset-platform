@@ -1,4 +1,4 @@
-// Package router 路由注册 + RBAC 权限矩阵
+// Package router route registration + RBAC permission matrix
 package router
 
 import (
@@ -9,24 +9,24 @@ import (
 	"web3-asset-platform/internal/model"
 )
 
-// Register 注册全部路由（接口清单与《接口与表设计》一致）
+// Register registers all routes (endpoint list matches the API & schema design doc)
 func Register(r *gin.Engine, a *api.API) {
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 
 	v1 := r.Group("/api/v1")
 
-	// 公开：登录
+	// Public: login
 	v1.POST("/login", a.Login)
 
-	// 认证组
+	// Authenticated group
 	auth := v1.Group("", middleware.AuthJWT())
 
-	// ---- 权限矩阵 ----
-	// 运营：业务录入；风控：审核/名单；会计：资金复核/对账/工单；管理员：全量
+	// ---- Permission matrix ----
+	// Operator: business entry; Risk: audits/blacklist; Accountant: fund review/reconciliation/work orders; Admin: full access
 	auth.POST("/sys/blacklist/add", middleware.RequireRoles(model.RoleRisk), a.BlacklistAdd)
 	auth.GET("/sys/blacklist/list", middleware.RequireRoles(), a.BlacklistList)
 
-	// CEX 充提
+	// CEX deposits & withdrawals
 	auth.POST("/withdraw/apply", middleware.RequireRoles(model.RoleOperator), a.WithdrawApply)
 	auth.GET("/withdraw/list", middleware.RequireRoles(), a.WithdrawList)
 	auth.GET("/withdraw/:id", middleware.RequireRoles(), a.WithdrawGet)
@@ -47,11 +47,11 @@ func Register(r *gin.Engine, a *api.API) {
 	auth.GET("/rwa/redeem/list", middleware.RequireRoles(), a.RwaRedeemList)
 	auth.POST("/rwa/redeem/:id/audit", middleware.RequireRoles(model.RoleRisk), a.RwaRedeemAudit)
 
-	// 稳定币结算
+	// Stablecoin settlement
 	auth.GET("/stable/settle/list", middleware.RequireRoles(), a.SettleList)
 	auth.POST("/audit/stable/:id", middleware.RequireRoles(model.RoleAccountant, model.RoleRisk), a.SettleAudit)
 
-	// 台账 & 对账 & 工单
+	// Ledger, reconciliation & work orders
 	auth.GET("/account/balance/:account_id", middleware.RequireRoles(), a.AccountBalance)
 	auth.GET("/account/list", middleware.RequireRoles(), a.AccountList)
 	auth.GET("/flow/list", middleware.RequireRoles(), a.FlowList)
@@ -61,14 +61,14 @@ func Register(r *gin.Engine, a *api.API) {
 	auth.PUT("/workorder/:id/handle", middleware.RequireRoles(model.RoleAccountant), a.WorkOrderHandle)
 	auth.PUT("/workorder/:id/review", middleware.RequireRoles(model.RoleAccountant), a.WorkOrderReview)
 
-	// 系统配置
+	// System configuration
 	auth.GET("/config/chain/sync-point", middleware.RequireRoles(), a.SyncPointGet)
 	auth.PUT("/config/chain/sync-point", middleware.RequireRoles(model.RoleAdmin), a.SyncPointPut)
-	// 系统动态配置（后台可配置热更新）
+	// Dynamic system config (hot-reloadable from the admin console)
 	auth.GET("/config/sys", middleware.RequireRoles(), a.ConfigList)
 	auth.PUT("/config/sys", middleware.RequireRoles(model.RoleAdmin), a.ConfigPut)
 
-	// 演示辅助（仅 mock 驱动，用于端到端演示链异常场景）
+	// Demo helpers (mock driver only, for end-to-end demos of chain failure scenarios)
 	auth.POST("/demo/deposit", middleware.RequireRoles(), a.DemoDeposit)
 	auth.POST("/demo/reorg", middleware.RequireRoles(), a.DemoReorg)
 	auth.POST("/demo/fail-next-tx", middleware.RequireRoles(), a.DemoFailNext)

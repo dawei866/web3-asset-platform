@@ -1,4 +1,4 @@
-// 一次性探针：对比事件表哈希 vs go-ethereum HeaderByNumber 哈希 vs 原始RPC
+// One-off probe: compares event-table hashes vs go-ethereum HeaderByNumber hashes vs raw RPC
 package main
 
 import (
@@ -48,13 +48,13 @@ func main() {
 		if err == nil {
 			got = h.Hash().Hex()
 		}
-		match := "一致"
+		match := "match"
 		if got != ev.BlockHash {
-			match = "★不一致"
+			match = "★mismatch"
 		}
 		fmt.Printf("blk=%-3d db=%s goeth=%s %s tx=%s\n", ev.BlockNumber, short(ev.BlockHash), short(got), match, short(ev.TxHash))
 	}
-	// 原始 HTTP RPC 对照（最新块）
+	// raw HTTP RPC cross-check (latest block)
 	body, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": "eth_getBlockByNumber", "params": []interface{}{"latest", false}})
 	resp, err := http.Post("http://127.0.0.1:8545", "application/json", bytes.NewReader(body))
 	if err == nil {

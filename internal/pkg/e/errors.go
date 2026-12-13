@@ -2,7 +2,7 @@ package e
 
 import "fmt"
 
-// 统一错误码（code=0 成功；业务错误码见下方）
+// Unified error codes (code=0 means success; business error codes below)
 const (
 	CodeOK            = 0
 	CodeParamError    = 40001
@@ -20,20 +20,20 @@ const (
 
 var codeMsg = map[int]string{
 	CodeOK:            "success",
-	CodeParamError:    "参数错误",
-	CodeUnauthorized:  "未登录或凭证失效",
-	CodeForbidden:     "无权限",
-	CodeNotFound:      "资源不存在",
-	CodeInternal:      "内部错误",
-	CodeChainError:    "链上交互异常",
-	CodeLedgerError:   "资金台账异常",
-	CodeRiskRejected:  "风控拦截",
-	CodeRiskLimit:     "风控限额拦截",
-	CodeStatusInvalid: "单据状态不允许该操作",
-	CodeIdempotent:    "重复请求",
+	CodeParamError:    "Invalid parameters",
+	CodeUnauthorized:  "Not logged in or credentials expired",
+	CodeForbidden:     "Permission denied",
+	CodeNotFound:      "Resource not found",
+	CodeInternal:      "Internal error",
+	CodeChainError:    "On-chain interaction error",
+	CodeLedgerError:   "Ledger error",
+	CodeRiskRejected:  "Rejected by risk control",
+	CodeRiskLimit:     "Rejected by risk limit",
+	CodeStatusInvalid: "Operation not allowed for the current document status",
+	CodeIdempotent:    "Duplicate request",
 }
 
-// BizError 业务错误，携带统一错误码
+// BizError is a business error carrying a unified error code.
 type BizError struct {
 	Code int
 	Msg  string
@@ -41,7 +41,7 @@ type BizError struct {
 
 func (b *BizError) Error() string { return fmt.Sprintf("[%d] %s", b.Code, b.Msg) }
 
-// New 构造业务错误
+// New constructs a business error.
 func New(code int, msg string) *BizError {
 	if msg == "" {
 		msg = codeMsg[code]
@@ -49,10 +49,10 @@ func New(code int, msg string) *BizError {
 	return &BizError{Code: code, Msg: msg}
 }
 
-// Newf 构造带格式化文案的业务错误
+// Newf constructs a business error with a formatted message.
 func Newf(code int, format string, args ...interface{}) *BizError {
 	return New(code, fmt.Sprintf(format, args...))
 }
 
-// Msg 获取错误码默认文案
+// Msg returns the default message for an error code.
 func Msg(code int) string { return codeMsg[code] }

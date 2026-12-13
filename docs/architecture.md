@@ -1,313 +1,313 @@
-# Web3资产业务中台\-技术架构设计文档（完整版·4A架构\+重难点方案）
+# Web3 Asset Business Middleware Platform \- Technical Architecture Design Document (Full Version: 4A Architecture \+ Key & Difficult Problem Solutions)
 
-## 文档说明
+## Document Overview
 
-- **文档定位**：项目最终技术落地文档，可直接作为开发依据、面试架构答辩材料、GitHub Wiki正式文档
+- **Document positioning**: The project's final technical implementation document, which can directly serve as the development basis, the architecture interview defense material, and the official GitHub Wiki documentation
 
-- **项目形态**：纯链下Go后端中台系统，不开发Solidity合约，基于以太坊Sepolia测试网对接链上能力
+- **Project form**: A pure off-chain Go backend middleware platform; no Solidity contracts are developed, and on-chain capabilities are integrated through the Ethereum Sepolia testnet
 
-- **业务覆盖**：CEX充提台账、RWA资产凭证管理、稳定币结算对账三大业务域
+- **Business coverage**: Three major business domains — CEX deposit/withdrawal ledger, RWA asset certificate management, and stablecoin settlement & reconciliation
 
-- **架构标准**：严格遵循 **4A架构视图**（架构师标准四视图）\+ 重难点专项技术方案
+- **Architecture standard**: Strictly follows the **4A architecture views** (the architect's standard four views) \+ dedicated technical solutions for key and difficult problems
 
-- **技术栈**：Go \+ Gin \+ Gorm \+ PostgreSQL \+ Redis \+ 定时任务 \+ Ethereum RPC
-
----
-
-## 一、总体架构概述
-
-### 1\.1 架构核心设计思想
-
-采用**「公共底座中台 \+ 可插拔业务模块」**架构，底层链交互、对账、幂等、容错能力全局复用，上层三大业务域独立解耦，符合企业级Web3金融中台设计规范。
-
-核心设计原则：
-
-1. **链上唯一可信源**：所有业务台账最终以链上数据为准，链下系统保证最终一致性
-
-2. **金融级不可篡改**：所有资金流水只增不改，纠错仅使用冲红机制
-
-3. **事件幂等消费**：基于TxHash全局幂等，杜绝重复记账
-
-4. **故障可观测可追溯**：所有异常生成工单、全链路日志留痕
-
-### 1\.2 整体技术栈清单
-
-- 核心语言：Go 1\.22
-
-- Web框架：Gin
-
-- ORM：Gorm
-
-- 数据库：PostgreSQL（主业务数据、流水、台账）
-
-- 缓存：Redis（幂等去重、状态缓存、限额风控）
-
-- 链交互SDK：go\-ethereum\(ethclient\) 官方原生库
-
-- 定时任务：Cron（区块同步、每日对账）
-
-- 日志：Zap 结构化日志
-
-- 部署：单服务单体模块化架构（适合练手\+面试，结构清晰不乱）
+- **Tech stack**: Go \+ Gin \+ Gorm \+ PostgreSQL \+ Redis \+ cron jobs \+ Ethereum RPC
 
 ---
 
-## 二、标准4A架构四视图（架构师核心答辩内容）
+## 1. Overall Architecture Overview
 
-### 2\.1 业务架构（Business Architecture）
+### 1\.1 Core Architecture Design Philosophy
 
-业务架构描述系统能力边界、业务域拆分、角色流程。
+Adopts a **"shared-infrastructure middleware platform \+ pluggable business modules"** architecture. Chain interaction, reconciliation, idempotency, and fault-tolerance capabilities are reused globally, while the three business domains on top remain independently decoupled, conforming to enterprise-grade Web3 financial middleware platform design standards.
 
-**四大公共底座能力（全局复用）**
+Core design principles:
 
-1. 链事件索引服务：区块监听、事件解码、链重组检测、断点续跑、幂等去重
+1. **On-chain data as the single source of truth**: All business ledgers ultimately defer to on-chain data, and the off-chain system guarantees eventual consistency
 
-2. 交易网关服务：链上交易组装、签名、广播、状态机追踪、失败重试
+2. **Financial-grade immutability**: All fund flow records are append-only, and corrections are made exclusively through reversal (red-letter) entries
 
-3. 资金台账服务：分户台账、汇总台账、冲红流水、余额快照
+3. **Idempotent event consumption**: Global idempotency based on TxHash eliminates duplicate bookkeeping
 
-4. 风控\&对账\&工单服务：黑白名单、限额风控、自动对账、差异工单流转
+4. **Observable and traceable failures**: All anomalies generate work orders and leave full end-to-end logs
 
-**三大可插拔业务域**
+### 1\.2 Overall Tech Stack List
 
-1. CEX充提业务域：用户充值入账、提现审批、资金冻结、储备证明
+- Core language: Go 1\.22
 
-2. RWA凭证业务域：资产登记、凭证铸造、份额台账、稳定币兑付分红
+- Web framework: Gin
 
-3. 稳定币结算对账域：业务结算、链上余额比对、储备差额告警
+- ORM: Gorm
 
-**系统角色**：平台运营、资金会计、风控专员、系统管理员
+- Database: PostgreSQL (core business data, flows, ledgers)
 
-### 2\.2 应用架构（Application Architecture）
+- Cache: Redis (idempotent dedup, state caching, limit-based risk control)
 
-分层应用架构，彻底解耦，符合后端工程规范：
+- Chain interaction SDK: go\-ethereum (ethclient) official native library
 
-1. **接入层**：API接口、参数校验、权限拦截、请求限流
+- Scheduled jobs: Cron (block syncing, daily reconciliation)
 
-2. **业务服务层**：三大业务域服务、工单服务、审批流服务
+- Logging: Zap structured logging
 
-3. **中台底座层**：链索引服务、交易网关、台账中心、对账中心、风控中心
-
-4. **数据持久层**：数据库CRUD、事务控制、流水归档
-
-5. **外部依赖层**：ETH RPC节点、区块网络
-
-### 2\.3 数据架构（Data Architecture）
-
-核心数据模型分为五大类，完全金融级设计：
-
-1. **用户与权限数据**：用户信息、KYC状态、角色权限、黑白名单
-
-2. **链上原始数据**：区块高度、交易Hash、事件日志、同步位点
-
-3. **资金台账数据**：用户分户余额、资金流水、冲红记录、每日快照
-
-4. **业务单据数据**：充值单、提现单、RWA登记单、结算单、兑付单
-
-5. **工单对账数据**：差异工单、对账记录、调账记录、告警日志
-
-**核心数据规则**：
-
-- 所有资金变动**只新增、不修改、不删除**
-
-- 错误数据一律采用**冲红抵消**，保证审计可追溯
-
-- 以**链上数据为最终数据基准**
-
-### 2\.4 技术架构（Technology Architecture）
-
-整体技术分层：
-
-1. **基础设施层**：以太坊RPC节点、PostgreSQL、Redis、系统定时任务
-
-2. **核心能力层**：链交互SDK、幂等组件、状态机组件、对账组件、风控组件
-
-3. **业务服务层**：CEX服务、RWA服务、稳定币结算服务、工单服务
-
-4. **网关接入层**：HTTP接口、权限校验、统一返回、异常捕获
+- Deployment: Single-service modular monolith (suitable for hands-on practice \+ interviews; clean and organized structure)
 
 ---
 
-## 三、核心模块详细技术设计
+## 2. Standard 4A Architecture Views (Core Architect Interview Content)
 
-### 3\.1 区块索引器模块（系统最核心底座）
+### 2\.1 Business Architecture
 
-**核心功能**：区块轮询、事件解析、断点续同步、链重组检测、幂等去重
+The business architecture describes the system capability boundaries, business domain decomposition, and role-based processes.
 
-**技术方案**：
+**Four shared infrastructure capabilities (globally reused)**
 
-- 采用**区间轮询**：记录已同步最高区块高度，每次从lastBlock\+1继续同步，支持断点续跑
+1. Chain event indexing service: block listening, event decoding, chain reorg detection, checkpoint resume, idempotent dedup
 
-- 监听ERC20/ERC721标准事件，ABI解码结构化数据
+2. Transaction gateway service: on-chain transaction assembly, signing, broadcasting, state machine tracking, failure retry
 
-- 维护**最近N个区块快照**，检测链分叉回滚
+3. Fund ledger service: per-account ledgers, aggregate ledger, reversal flows, balance snapshots
 
-- Redis缓存TxHash做全局幂等，保证同一交易永不重复记账
+4. Risk control \& reconciliation \& work order service: blacklists/whitelists, limit-based risk control, automatic reconciliation, discrepancy work order workflow
 
-**链回滚处理逻辑**：
+**Three pluggable business domains**
 
-1. 检测到当前链高度低于已同步高度 → 判定区块回滚
+1. CEX deposit/withdrawal domain: user deposit crediting, withdrawal approval, fund freezing, proof of reserves
 
-2. 扫描回滚区间内已入账业务记录
+2. RWA certificate domain: asset registration, certificate minting, share ledger, stablecoin redemption & dividends
 
-3. 批量生成冲红流水、回退用户余额
+3. Stablecoin settlement & reconciliation domain: business settlement, on-chain balance comparison, reserve gap alerting
 
-4. 自动生成【区块回滚差异工单】
+**System roles**: platform operations, fund accountant, risk specialist, system administrator
 
-### 3\.2 交易网关模块
+### 2\.2 Application Architecture
 
-**核心能力**：交易组装、签名、广播、全生命周期状态机管理
+Layered application architecture, fully decoupled, conforming to backend engineering standards:
 
-**交易状态机设计**：
+1. **Access layer**: API endpoints, parameter validation, permission interception, request rate limiting
 
-pending（已广播）→ confirmed（区块打包）→ finalConfirmed（最终不可逆）
+2. **Business service layer**: services for the three business domains, work order service, approval flow service
 
-**异常处理**：
+3. **Middleware platform foundation layer**: chain indexing service, transaction gateway, ledger center, reconciliation center, risk control center
 
-- 交易out of gas/合约报错：业务自动解冻冻结余额，单据置失败
+4. **Data persistence layer**: database CRUD, transaction control, flow archiving
 
-- 长时间pending超时：告警\+人工重发/撤销
+5. **External dependency layer**: ETH RPC nodes, blockchain network
 
-- RPC失败：重试机制\+熔断降级，避免雪崩
+### 2\.3 Data Architecture
 
-### 3\.3 资金台账模块（金融级核心）
+Core data models fall into five categories, all with financial-grade design:
 
-**账户模型**：用户资产账户、平台热钱包账户、RWA资产专户、稳定币结算专户
+1. **User & permission data**: user information, KYC status, role permissions, blacklists/whitelists
 
-**流水设计**：
+2. **Raw on-chain data**: block heights, transaction hashes, event logs, sync positions
 
-- 每一笔变动生成唯一流水号
+3. **Fund ledger data**: per-user account balances, fund flows, reversal records, daily snapshots
 
-- 记录变动前余额、变动后余额、TxHash、关联单据ID
+4. **Business document data**: deposit orders, withdrawal orders, RWA registration orders, settlement orders, redemption orders
 
-- 错账不修改原流水，新增反向冲红流水抵消
+5. **Work order & reconciliation data**: discrepancy work orders, reconciliation records, adjustment records, alert logs
 
-### 3\.4 统一对账引擎模块
+**Core data rules**:
 
-**对账维度**：
+- All fund changes are **insert-only: no modification, no deletion**
 
-1. CEX托管钱包：链上总余额 VS 用户负债总和
+- Erroneous data is always offset with **reversal entries**, guaranteeing audit traceability
 
-2. RWA资产：链上凭证持有量 VS 业务台账份额
+- **On-chain data is the final data baseline**
 
-3. 稳定币专户：链上余额 VS 业务结算台账
+### 2\.4 Technology Architecture
 
-**对账结果**：平账、单边账、金额不符，不平自动生成差异工单，禁止系统自动调账。
+Overall technology layering:
+
+1. **Infrastructure layer**: Ethereum RPC nodes, PostgreSQL, Redis, system scheduled jobs
+
+2. **Core capability layer**: chain interaction SDK, idempotency component, state machine component, reconciliation component, risk control component
+
+3. **Business service layer**: CEX service, RWA service, stablecoin settlement service, work order service
+
+4. **Gateway access layer**: HTTP endpoints, permission checks, unified responses, exception capturing
 
 ---
 
-## 四、项目重点难点 \& 专项技术解决方案（面试核心亮点）
+## 3. Detailed Technical Design of Core Modules
 
-### 难点1：链重组/区块回滚导致台账数据不一致
+### 3\.1 Block Indexer Module (the system's most critical foundation)
 
-**问题**：短区块分叉会导致已入账交易被链上回滚，普通Demo完全不处理，生产会直接资金错乱。
+**Core functions**: block polling, event parsing, resumable syncing, chain reorg detection, idempotent dedup
 
-**技术方案**：
+**Technical solution**:
 
-1. 系统维护滑动窗口区块高度缓存，跟踪最新不可逆区块
+- Uses **range-based polling**: records the highest synced block height and resumes from lastBlock\+1 on each run, supporting checkpoint resume
 
-2. 对小于最终确认高度的交易，持续监听有效性
+- Listens to ERC20/ERC721 standard events and ABI-decodes them into structured data
 
-3. 一旦检测回滚，自动触发台账冲红、余额回退、工单记录
+- Maintains **snapshots of the most recent N blocks** to detect chain fork rollbacks
 
-4. 业务层实现**最终一致性模型**
+- Caches TxHash in Redis for global idempotency, guaranteeing the same transaction is never booked twice
 
-**面试亮点**：区分传统Web业务与Web3业务最大差异，解决链共识不稳定问题。
+**Chain rollback handling logic**:
 
-### 难点2：链事件重复推送、异步乱序导致重复记账
+1. Current chain height detected below the synced height → block rollback confirmed
 
-**问题**：RPC节点经常重推事件、区块乱序，直接消费会重复入账。
+2. Scan business records already credited within the rollback range
 
-**技术方案**：
+3. Batch-generate reversal flows and roll back user balances
 
-1. 全局唯一幂等键：TxHash \+ LogIndex
+4. Automatically generate a [block rollback discrepancy] work order
 
-2. Redis缓存已消费事件，过期时间超长
+### 3\.2 Transaction Gateway Module
 
-3. 重复事件直接丢弃，不进入业务逻辑
+**Core capabilities**: transaction assembly, signing, broadcasting, full life-cycle state machine management
 
-4. 区块按高度有序消费，解决乱序问题
+**Transaction state machine design**:
 
-### 难点3：提现并发安全、资金超支问题
+pending (broadcast) → confirmed (included in a block) → finalConfirmed (final and irreversible)
 
-**问题**：用户同时多笔提现，并发扣余额导致超提。
+**Exception handling**:
 
-**技术方案**：
+- Transaction out of gas / contract error: the business layer automatically unfreezes the frozen balance and marks the document as failed
 
-1. DB事务行锁 \+ 业务预扣冻结机制
+- Long-time pending timeout: alert \+ manual rebroadcast/cancel
 
-2. 提现先冻结余额，链上成功再正式扣减
+- RPC failure: retry mechanism \+ circuit-breaker degradation to avoid cascading failures
 
-3. 交易失败自动解冻，保证资金绝对安全
+### 3\.3 Fund Ledger Module (Financial Core)
 
-### 难点4：链上交易长时间Pending、状态不可知
+**Account model**: user asset accounts, platform hot wallet account, RWA asset dedicated account, stablecoin settlement dedicated account
 
-**问题**：节点拥堵导致交易久久不打包，业务状态卡死。
+**Flow design**:
 
-**技术方案**：
+- Every change generates a unique flow number
 
-1. 交易状态机超时机制，自定义超时阈值
+- Records the pre-change balance, post-change balance, TxHash, and the related document ID
 
-2. 定时任务扫描pending交易，重新查询链上状态
+- Wrong entries never modify the original flow; a new reverse reversal flow is added to offset it
 
-3. 超时触发告警，支持人工重发、作废两种处理策略
+### 3\.4 Unified Reconciliation Engine Module
 
-### 难点5：链上链下数据对账不一致问题定位与修复
+**Reconciliation dimensions**:
 
-**问题**：异步链路多、异常场景多，极易出现单边账。
+1. CEX custodial wallet: total on-chain balance VS the sum of user liabilities
 
-**技术方案**：
+2. RWA assets: on-chain certificate holdings VS ledger shares
 
-1. 每日全量对账 \+ 实时增量对账双机制
+3. Stablecoin dedicated account: on-chain balance VS the business settlement ledger
 
-2. 区分差异类型：链有账无、账有链无、金额不一致
-
-3. 所有差异强制工单化、人工复核、冲红调账，全程留痕审计
-
-### 难点6：RWA合规白名单与凭证流转权限控制
-
-**问题**：RWA资产必须合规可控，禁止非白名单用户持有、转账。
-
-**技术方案**：
-
-1. 业务层维护资产白名单关系
-
-2. 凭证转让前置校验双方白名单权限
-
-3. 拦截违规链上事件，生成合规告警工单
+**Reconciliation results**: matched, one-sided entry, amount mismatch. Any mismatch automatically generates a discrepancy work order; the system is forbidden from adjusting accounts automatically.
 
 ---
 
-## 五、系统容错与高可用设计
+## 4. Project Key & Difficult Problems and Dedicated Technical Solutions (Core Interview Highlights)
 
-1. **RPC异常容错**：重试策略、熔断机制、节点故障不影响数据库数据一致性
+### Difficulty 1: Ledger data inconsistency caused by chain reorg / block rollback
 
-2. **服务重启容错**：索引器断点续跑，重启不丢数据、不重复记账
+**Problem**: Short-range block forks can roll back already-credited transactions on chain. Ordinary demos do not handle this at all, which would directly corrupt funds in production.
 
-3. **资金安全容错**：所有资金变更事务化、冻结机制、冲红可追溯
+**Technical solution**:
 
-4. **告警可观测**：对账异常、链回滚、交易超时、RPC异常全部告警
+1. The system maintains a sliding-window block height cache to track the latest irreversible block
+
+2. For transactions below the final confirmation height, validity is continuously monitored
+
+3. Once a rollback is detected, ledger reversal entries, balance rollback, and work order records are triggered automatically
+
+4. The business layer implements an **eventual consistency model**
+
+**Interview highlight**: Highlights the biggest difference between traditional web businesses and Web3 businesses by solving the problem of unstable chain consensus.
+
+### Difficulty 2: Duplicate on-chain event delivery and asynchronous out-of-order processing causing duplicate bookkeeping
+
+**Problem**: RPC nodes often re-push events and deliver blocks out of order; consuming them directly causes double crediting.
+
+**Technical solution**:
+
+1. Globally unique idempotency key: TxHash \+ LogIndex
+
+2. Redis caches consumed events with a very long TTL
+
+3. Duplicate events are dropped directly and never enter business logic
+
+4. Blocks are consumed in height order, solving the out-of-order problem
+
+### Difficulty 3: Withdrawal concurrency safety and fund overspending
+
+**Problem**: A user submits multiple withdrawals at the same time; concurrent balance deduction leads to overdraft.
+
+**Technical solution**:
+
+1. DB transaction row locks \+ a business-level pre-deduction freeze mechanism
+
+2. A withdrawal freezes the balance first; on-chain success then performs the formal deduction
+
+3. Transaction failure automatically unfreezes, guaranteeing absolute fund safety
+
+### Difficulty 4: Long-pending on-chain transactions with unknown status
+
+**Problem**: Node congestion keeps transactions unmined for a long time and business states get stuck.
+
+**Technical solution**:
+
+1. Transaction state machine timeout mechanism with a customizable timeout threshold
+
+2. Scheduled jobs scan pending transactions and re-query on-chain status
+
+3. Timeout triggers an alert and supports two manual strategies: rebroadcast or cancel
+
+### Difficulty 5: Locating and fixing on-chain/off-chain reconciliation inconsistencies
+
+**Problem**: Many asynchronous links and many exception scenarios make one-sided entries highly likely.
+
+**Technical solution**:
+
+1. Dual mechanisms: daily full reconciliation \+ real-time incremental reconciliation
+
+2. Distinguish discrepancy types: present on chain but missing in the ledger, present in the ledger but missing on chain, and amount mismatch
+
+3. All discrepancies are forced into work orders with manual review and reversal-based adjustments, fully audited end to end
+
+### Difficulty 6: RWA compliance whitelist and certificate transfer permission control
+
+**Problem**: RWA assets must remain compliant and controllable; holding and transferring by non-whitelisted users is forbidden.
+
+**Technical solution**:
+
+1. The business layer maintains asset whitelist relations
+
+2. Certificate transfers pre-check both parties' whitelist permissions
+
+3. Non-compliant on-chain events are intercepted and compliance alert work orders are generated
 
 ---
 
-## 六、项目架构核心亮点（面试专属话术）
+## 5. System Fault Tolerance and High Availability Design
 
-1. **中台化复用设计**：一套链索引、交易网关、对账引擎支撑CEX、RWA、稳定币三大业务，体现架构复用与解耦能力
+1. **RPC exception tolerance**: retry strategy and circuit breaker; node failures never affect database data consistency
 
-2. **金融级数据设计**：流水只增不改、冲红纠错、余额快照、工单审计，对标一线交易所资金系统规范
+2. **Service restart tolerance**: the indexer resumes from its checkpoint; restarts lose no data and never double-book
 
-3. **解决Web3特有难题**：链重组回滚、事件幂等、异步乱序、交易pending超时，区别于普通CRUD项目
+3. **Fund safety tolerance**: all fund changes are transactional, freeze mechanisms are in place, and reversal entries are traceable
 
-4. **赛道覆盖面广**：同时覆盖CEX资金、RWA机构业务、链下对账结算，适配绝大多数Web3 Go后端岗位
+4. **Observable alerting**: reconciliation anomalies, chain rollback, transaction timeouts, and RPC exceptions all trigger alerts
 
 ---
 
-## 七、明确非实现范围（控复杂度）
+## 6. Core Architecture Highlights (Interview Talking Points)
 
-- 不开发任何Solidity合约，仅调用测试网现成合约
+1. **Middleware platform reuse design**: one set of chain indexing, transaction gateway, and reconciliation engine supports the three businesses — CEX, RWA, and stablecoin — demonstrating architecture reuse and decoupling capability
 
-- 不做币币撮合引擎、KYC真实对接、前端页面开发
+2. **Financial-grade data design**: append-only flows, reversal-based correction, balance snapshots, and work order auditing, benchmarked against the fund system standards of top-tier exchanges
 
-- 不做真实银行对接，储备资金为业务模拟记账
+3. **Solves Web3-specific challenges**: chain reorg rollback, event idempotency, asynchronous out-of-order delivery, and transaction pending timeout — clearly beyond ordinary CRUD projects
 
-> （注：部分内容由豆包工作 AI 生成）
+4. **Broad domain coverage**: covers CEX funds, RWA institutional business, and off-chain reconciliation & settlement simultaneously, fitting the vast majority of Web3 Go backend positions
+
+---
+
+## 7. Explicitly Out of Scope (Complexity Control)
+
+- No Solidity contracts are developed; only existing testnet contracts are invoked
+
+- No token-swap matching engine, no real KYC integration, no frontend development
+
+- No real bank integration; reserve funds use simulated business bookkeeping
+
+> (Note: part of the content was generated by Doubao Work AI)

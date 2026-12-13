@@ -7,7 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config 全局配置，对应 config.yaml
+// Config is the global configuration, matching config.yaml
 type Config struct {
 	Server struct {
 		Port int `yaml:"port"`
@@ -16,7 +16,7 @@ type Config struct {
 	Database struct {
 		DSN              string `yaml:"dsn"`
 		AutoInit         bool   `yaml:"auto_init"`
-		Embedded         bool   `yaml:"embedded"` // 进程内启动 PostgreSQL（本机无需安装）
+		Embedded         bool   `yaml:"embedded"` // run PostgreSQL in-process (no local install needed)
 		EmbeddedPort     int    `yaml:"embedded_port"`
 		EmbeddedDataPath string `yaml:"embedded_data_path"`
 	} `yaml:"database"`
@@ -41,7 +41,7 @@ type Config struct {
 		ConfirmThreshold     int    `yaml:"confirm_threshold"`
 		FinalThreshold       int    `yaml:"final_threshold"`
 		MockBlockIntervalMs  int    `yaml:"mock_block_interval_ms"`
-		ReorgCheck           *bool  `yaml:"reorg_check"` // 逐块哈希回滚检测；Hardhat等模拟链哈希不稳定可关闭（默认开）
+		ReorgCheck           *bool  `yaml:"reorg_check"` // per-block hash rollback detection; disable if simulated chains like Hardhat report unstable hashes (enabled by default)
 		HotWalletAddress     string `yaml:"hot_wallet_address"`
 		StableWalletAddress  string `yaml:"stable_wallet_address"`
 		OperatorPrivateKey   string `yaml:"operator_private_key"`
@@ -64,7 +64,7 @@ type Config struct {
 	} `yaml:"gateway"`
 
 	Alert struct {
-		WebhookURL string `yaml:"webhook_url"` // 告警外发webhook（飞书/钉钉/自建），空=仅进程日志
+		WebhookURL string `yaml:"webhook_url"` // outgoing alert webhook (Feishu/DingTalk/self-hosted); empty = process log only
 	} `yaml:"alert"`
 
 	SeedDemo bool `yaml:"seed_demo"`
@@ -74,7 +74,7 @@ type Config struct {
 	} `yaml:"log"`
 }
 
-// WithdrawSingleLimitDec 单笔提现限额
+// WithdrawSingleLimitDec returns the per-withdrawal limit
 func (c *Config) WithdrawSingleLimitDec() decimal.Decimal {
 	d, err := decimal.NewFromString(c.Risk.WithdrawSingleLimit)
 	if err != nil {
@@ -83,7 +83,7 @@ func (c *Config) WithdrawSingleLimitDec() decimal.Decimal {
 	return d
 }
 
-// WithdrawDailyLimitDec 单日累计提现限额
+// WithdrawDailyLimitDec returns the daily cumulative withdrawal limit
 func (c *Config) WithdrawDailyLimitDec() decimal.Decimal {
 	d, err := decimal.NewFromString(c.Risk.WithdrawDailyLimit)
 	if err != nil {
@@ -92,7 +92,7 @@ func (c *Config) WithdrawDailyLimitDec() decimal.Decimal {
 	return d
 }
 
-// Load 读取配置文件；path 为空时使用 ./config.yaml
+// Load reads the config file; defaults to ./config.yaml when path is empty
 func Load(path string) (*Config, error) {
 	if path == "" {
 		path = "config.yaml"

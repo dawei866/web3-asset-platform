@@ -14,19 +14,20 @@ import (
 	"web3-asset-platform/internal/pkg/u"
 )
 
-// RiskService 风控中心：地址黑白名单（含风险标签）+ 提现限额
+// RiskService is the risk control center: address blacklist/whitelist (with risk tags) + withdrawal limits
 type RiskService struct {
 	db  *gorm.DB
 	cfg *config.Config
-	sys *sysconf.Store // 动态限额（后台可配置热更新）
+	sys *sysconf.Store // dynamic limits (hot-reloadable via the admin console)
 }
 
-// NewRiskService 构造
+// NewRiskService constructs the service.
 func NewRiskService(db *gorm.DB, cfg *config.Config, sys *sysconf.Store) *RiskService {
 	return &RiskService{db: db, cfg: cfg, sys: sys}
 }
 
-// CheckAddress 地址风险检查：返回命中的风险标签（BLACK拦截 / FREEZE冻结预警 / WATCH观察预警；空=无风险）
+// CheckAddress performs the address risk check: returns the hit risk tag
+// (BLACK blocks / FREEZE freeze alert / WATCH observation alert; empty = no risk)
 func (s *RiskService) CheckAddress(chainID int64, addr string) (string, bool) {
 	var row model.AddressBlacklist
 	a := u.NormalizeAddress(addr)
@@ -36,21 +37,21 @@ func (s *RiskService) CheckAddress(chainID int64, addr string) (string, bool) {
 	}
 	tag := row.RiskTag
 	if tag == "" {
-		tag = model.RiskTagBlack // 历史数据无标签默认按黑名单处理
+		tag = model.RiskTagBlack // legacy data without a tag is treated as blacklist by default
 	}
 	return tag, true
 }
 
-// IsBlacklisted 仅 BLACK 标签算硬拦截
+// IsBlacklisted only the BLACK tag counts as a hard block.
 func (s *RiskService) IsBlacklisted(chainID int64, addr string) bool {
 	tag, hit := s.CheckAddress(chainID, addr)
 	return hit && tag == model.RiskTagBlack
 }
 
-// AddBlacklist 添加地址（幂等 upsert）；riskTag: BLACK/FREEZE/WATCH
+// AddBlacklist adds an address (idempotent upsert); riskTag: BLACK/FREEZE/WATCH
 func (s *RiskService) AddBlacklist(chainID int64, addr, riskTag, remark string, operatorID int64) error {
 	if !u.ValidAddress(addr) {
-		return e.Newf(e.CodeParamError, "地址格式非法")
+		return e.Newf(e.CodeParamError, "Invalid address format")
 	}
 	if riskTag == "" {
 		riskTag = model.RiskTagBlack
@@ -58,7 +59,7 @@ func (s *RiskService) AddBlacklist(chainID int64, addr, riskTag, remark string, 
 	switch riskTag {
 	case model.RiskTagBlack, model.RiskTagFreeze, model.RiskTagWatch:
 	default:
-		return e.Newf(e.CodeParamError, "风险标签非法: %s（BLACK/FREEZE/WATCH）", riskTag)
+		return e.Newf(e.CodeParamError, "Invalid risk tag: %s (BLACK/FREEZE/WATCH)", riskTag)
 	}
 	row := model.AddressBlacklist{
 		ChainID:    chainID,
@@ -74,7 +75,7 @@ func (s *RiskService) AddBlacklist(chainID int64, addr, riskTag, remark string, 
 	}).Create(&row).Error
 }
 
-// ListBlacklist 地址名单分页
+// ListBlacklist lists the address book with pagination.
 func (s *RiskService) ListBlacklist(page, size int) (int64, []model.AddressBlacklist, error) {
 	var total int64
 	if err := s.db.Model(&model.AddressBlacklist{}).Count(&total).Error; err != nil {
@@ -85,14 +86,14 @@ func (s *RiskService) ListBlacklist(page, size int) (int64, []model.AddressBlack
 	return total, list, err
 }
 
-// WithdrawLimitCheck 提现限额校验（单笔限额后台可配置热更新）
-//   - 单笔超限 → needManual=true（转人工审批）
-//   - 单日累计超限 → 拒绝
+// WithdrawLimitCheck validates withdrawal limits (single-transaction limit hot-reloadable via the admin console)
+//   - single amount over limit → needManual=true (escalate to manual approval)
+//   - daily cumulative over limit → reject
 func (s *RiskService) WithdrawLimitCheck(accountID int64, asset string, amount decimal.Decimal) (needManual bool, reason string, err error) {
 	single := s.sys.Decimal(sysconf.KeyWithdrawSingleLimit, decimal.RequireFromString(s.cfg.Risk.WithdrawSingleLimit))
 	daily := s.sys.Decimal(sysconf.KeyWithdrawDailyLimit, decimal.RequireFromString(s.cfg.Risk.WithdrawDailyLimit))
 	if amount.GreaterThan(single) {
-		return true, "单笔金额超限（大额转人工审批）", nil
+		return true, "single amount over limit (large amount escalated to manual approval)", nil
 	}
 	var sum struct {
 		Total *decimal.Decimal
@@ -111,8 +112,8 @@ func (s *RiskService) WithdrawLimitCheck(accountID int64, asset string, amount d
 		today = *sum.Total
 	}
 	if today.Add(amount).GreaterThan(daily) {
-		return false, "", e.Newf(e.CodeRiskLimit, "超出单日累计提现限额: 已提现=%s 本次=%s 限额=%s",
+		return false, "", e.Newf(e.CodeRiskLimit, "Daily cumulative withdrawal limit exceeded: withdrawn=%s current=%s limit=%s",
 			today.String(), amount.String(), daily.String())
 	}
-	return false, "", nil // 走到这里说明单笔未超限
+	return false, "", nil // reaching here means the single amount is within the limit
 }

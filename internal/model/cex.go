@@ -6,25 +6,25 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// ---- 充值订单状态 ----
+// ---- deposit order statuses ----
 const (
-	RechargeWaitConfirm = "WAIT_CONFIRM" // 待确认（确认数未达阈值）
-	RechargeSuccess     = "SUCCESS"      // 已入账
-	RechargeRollback    = "ROLLBACK"     // 已被链重组回滚（冲红）
+	RechargeWaitConfirm = "WAIT_CONFIRM" // awaiting confirmation (below threshold)
+	RechargeSuccess     = "SUCCESS"      // credited
+	RechargeRollback    = "ROLLBACK"     // reverted by a chain reorg (reversed)
 )
 
-// ---- 提现订单状态 ----
+// ---- withdrawal order statuses ----
 const (
-	WithdrawDraft          = "DRAFT"           // 草稿
-	WithdrawRiskAudit      = "RISK_AUDIT"      // 风控初审（大额）
-	WithdrawAccountAudit   = "ACCOUNT_AUDIT"   // 会计复核
-	WithdrawBroadcasting   = "BROADCASTING"    // 已广播上链中
-	WithdrawSuccess        = "SUCCESS"         // 成功（终态）
-	WithdrawFailed         = "FAILED"          // 失败（终态）
-	WithdrawPendingTimeout = "PENDING_TIMEOUT" // 链上超时（待人工决策）
+	WithdrawDraft          = "DRAFT"           // draft
+	WithdrawRiskAudit      = "RISK_AUDIT"      // risk control first review (large amounts)
+	WithdrawAccountAudit   = "ACCOUNT_AUDIT"   // accountant review
+	WithdrawBroadcasting   = "BROADCASTING"    // broadcast on-chain in progress
+	WithdrawSuccess        = "SUCCESS"         // success (terminal)
+	WithdrawFailed         = "FAILED"          // failed (terminal)
+	WithdrawPendingTimeout = "PENDING_TIMEOUT" // on-chain timeout (awaiting manual decision)
 )
 
-// RechargeOrder 用户充值订单表 t_recharge_order（(tx_hash,log_index) 唯一幂等）
+// RechargeOrder is the user deposit order table t_recharge_order ((tx_hash,log_index) unique idempotency).
 type RechargeOrder struct {
 	ID               int64           `json:"id" gorm:"primaryKey"`
 	OrderNo          string          `json:"order_no"`
@@ -45,7 +45,7 @@ type RechargeOrder struct {
 
 func (RechargeOrder) TableName() string { return "t_recharge_order" }
 
-// WithdrawOrder 用户提现申请单表 t_withdraw_order
+// WithdrawOrder is the user withdrawal request table t_withdraw_order.
 type WithdrawOrder struct {
 	ID                int64           `json:"id" gorm:"primaryKey"`
 	OrderNo           string          `json:"order_no"`
@@ -57,7 +57,7 @@ type WithdrawOrder struct {
 	OrderStatus       string          `json:"order_status"`
 	RiskAuditOperator int64           `json:"risk_audit_operator"`
 	FundAuditOperator int64           `json:"fund_audit_operator"`
-	ChainTxID         *int64          `json:"chain_tx_id"` // 关联 t_chain_broadcast_tx.id
+	ChainTxID         *int64          `json:"chain_tx_id"` // linked t_chain_broadcast_tx.id
 	FailReason        string          `json:"fail_reason"`
 	CreateTime        time.Time       `gorm:"autoCreateTime" json:"create_time"`
 	UpdateTime        time.Time       `gorm:"autoUpdateTime" json:"update_time"`
@@ -65,17 +65,17 @@ type WithdrawOrder struct {
 
 func (WithdrawOrder) TableName() string { return "t_withdraw_order" }
 
-// withdrawTransitions 提现状态机合法流转表（白名单外一律拒绝）
+// withdrawTransitions is the legal transition table of the withdrawal state machine (anything outside the whitelist is rejected).
 var withdrawTransitions = map[string][]string{
-	WithdrawDraft:        {WithdrawRiskAudit, WithdrawAccountAudit},
-	WithdrawRiskAudit:    {WithdrawAccountAudit, WithdrawFailed},
-	WithdrawAccountAudit: {WithdrawBroadcasting, WithdrawFailed},
-	WithdrawBroadcasting: {WithdrawSuccess, WithdrawFailed, WithdrawPendingTimeout},
-	WithdrawPendingTimeout: {WithdrawBroadcasting, WithdrawFailed}, // 人工重广播 / 人工撤销
-	// 终态：SUCCESS / FAILED 无出边
+	WithdrawDraft:          {WithdrawRiskAudit, WithdrawAccountAudit},
+	WithdrawRiskAudit:      {WithdrawAccountAudit, WithdrawFailed},
+	WithdrawAccountAudit:   {WithdrawBroadcasting, WithdrawFailed},
+	WithdrawBroadcasting:   {WithdrawSuccess, WithdrawFailed, WithdrawPendingTimeout},
+	WithdrawPendingTimeout: {WithdrawBroadcasting, WithdrawFailed}, // manual re-broadcast / manual cancel
+	// terminal states: SUCCESS / FAILED have no outgoing edges
 }
 
-// CanWithdrawTransit 校验提现单状态流转是否合法
+// CanWithdrawTransit validates whether a withdrawal order status transition is legal.
 func CanWithdrawTransit(from, to string) bool {
 	for _, next := range withdrawTransitions[from] {
 		if next == to {

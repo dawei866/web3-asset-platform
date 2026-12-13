@@ -1,209 +1,245 @@
-# Web3 Asset Platform — 开源 Web3 资产业务中台
+# Web3 Asset Platform — Open-Source Web3 Asset Middleware
 
-> 项目定位：**开源的 Web3 业务中台**，链下后台系统（不开发链上合约，仅对接公链 RPC、监听链事件）
-> 核心价值：一套可复用的中台通用底座（链事件索引、交易网关、资金台账、风控、对账、工单），上层业务模块可插拔
-> 内置示例业务：交易所充提台账（CEX）、RWA 实物资产凭证、稳定币结算对账——用于演示底座用法，同类业务均可按相同模式接入
-> 技术栈：Go + Gin + Gorm + PostgreSQL + Redis + Cron + go-ethereum
+> **Positioning**: an open-source, off-chain middleware platform for Web3 businesses — it does not develop on-chain contracts; it integrates with public chains via RPC and listens to on-chain events.
+> **Core value**: one reusable platform foundation — chain event indexing, transaction gateway, fund ledger, risk control, reconciliation, and work orders — with pluggable business modules built on top of it.
+> **Built-in demo businesses**: CEX deposit/withdrawal ledger, RWA (real-world asset) certificates, and stablecoin settlement — reference implementations showing how any similar business plugs into the same foundation.
+> **Tech stack**: Go + Gin + Gorm + PostgreSQL + Redis + Cron + go-ethereum
 
-## 1. 项目定位与边界
+```mermaid
+flowchart LR
+    subgraph Chain["Public EVM Chain"]
+        EVT["ERC20 / ERC721 events"]
+    end
+    subgraph Platform["Web3 Asset Platform (off-chain)"]
+        IDX["Indexer<br/>block sync · reorg detection<br/>idempotent ingestion"]
+        GW["Transaction Gateway<br/>sign · broadcast · state machine"]
+        LED["Fund Ledger<br/>append-only · freezing · reversal"]
+        RISK["Risk Control<br/>blacklist · limits"]
+        REC["Reconciliation<br/>chain vs ledger"]
+        WO["Work Orders<br/>diffs · audit trail"]
+        BIZ["Business Modules<br/>CEX · RWA · Settlement"]
+    end
+    EVT -- "logs / receipts" --> IDX
+    IDX -- "registered handlers" --> BIZ
+    BIZ --> LED
+    BIZ --> RISK
+    BIZ -- "submit txs" --> GW
+    GW -- "broadcast" --> Chain
+    REC --> WO
+```
 
-Web3 资产业务中台是介于**公链**与**业务系统**之间的链下基础设施：向上为各类资产与资金业务提供统一的记账、风控、对账、差错处理能力；向下封装链交互的复杂性（区块同步、事件解析、交易广播、状态追踪、回滚容错）。
+## 1. Project Positioning and Boundaries
 
-业务边界声明：
+Web3 Asset Platform is off-chain infrastructure sitting between **public chains** and **business systems**: upward, it provides unified bookkeeping, risk control, reconciliation, and error handling for all kinds of asset and fund businesses; downward, it encapsulates the complexity of chain interaction (block synchronization, event parsing, transaction broadcasting, status tracking, reorg resilience).
 
-1. 不做稳定币发行/铸造，仅做平台侧稳定币（USDC/USDT 等）资金入账、结算、对账；
-2. 本系统是**业务与资金台账系统**，不是链上合约，仅调用第三方已部署的公链合约（ERC20/ERC721 标准接口）；
-3. 完整覆盖正向业务流程与异常故障处理（链回滚、事件重复、交易超时、对账差异等），不是极简 Demo；
-4. 不绑定具体业务形态——任何"链上资产 + 链下记账"类业务（资产化、托管、结算、分发等）都可基于底座快速构建。
+Business boundary statement:
 
-## 快速上手
+1. No stablecoin issuance/minting — only platform-side accounting, settlement, and reconciliation of stablecoins (USDC/USDT, etc.);
+2. This system is a **business and fund ledger system**, not an on-chain contract — it only calls third-party public chain contracts (standard ERC20/ERC721 interfaces);
+3. Full coverage of both happy paths and failure handling (chain reorgs, duplicate events, transaction timeouts, reconciliation gaps, etc.) — not a minimal demo;
+4. Not bound to any specific business shape — any "on-chain asset + off-chain ledger" business (tokenization, custody, settlement, distribution, ...) can be built quickly on the foundation.
 
-### 环境要求
+## Quick Start
+
+### Requirements
 
 - Go 1.22+
-- Node.js 18+（仅本地链端到端演示需要）
-- **无需安装 PostgreSQL / Redis**：默认使用进程内嵌入式 PostgreSQL（自动建库建表）与进程内缓存
+- Node.js 18+ (only needed for the local-chain end-to-end demo)
+- **No PostgreSQL / Redis installation required**: an embedded PostgreSQL runs in-process (auto schema init), and caching falls back to an in-process store
 
-### 方式一：一键启动（Mock 链回归演示）
+### Option 1: One-Command Run (Mock Chain)
 
 ```bash
-# 将 config.yaml 中 chain.driver 改为 mock 后：
+# set chain.driver to "mock" in config.yaml, then:
 go run ./cmd/server
-# 服务地址 http://127.0.0.1:8080，内置演示账号 admin/123456（seed_demo: true 时自动初始化）
+# server at http://127.0.0.1:8080, built-in demo account admin/123456
 ```
 
-### 方式二：本地真实 EVM 链端到端演示（仓库默认配置）
+### Option 2: Local Real-EVM End-to-End Demo (Repository Default)
 
-仓库默认 `config.yaml` 已指向本地 Hardhat 链（chainId 31337）。**注意：配置中的账户与私钥均为 Hardhat 公开的开发默认值，仅限本地演示，切勿用于真实资产。**
+The default `config.yaml` points to a local Hardhat chain (chainId 31337). **Note: accounts and private keys in the config are Hardhat's public development defaults — for local demos only. Never use them with real assets.**
 
 ```bash
-# 1. 启动本地链（即时出块）
+# 1. start the local chain (instant mining)
 cd localchain && npm install && npx hardhat node
 
-# 2. 编译测试合约（新终端，localchain 目录下）
+# 2. compile demo contracts (new terminal, inside localchain/)
 node compile.js
 
-# 3. 部署合约并填入 config.yaml（仓库根目录）
-#    Hardhat 账户#0 私钥（部署者）：0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+# 3. deploy contracts and fill addresses into config.yaml (repo root)
+#    Hardhat account #0 private key (deployer): 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
 $env:OPERATOR_KEY="0xac0974..."; $env:RPC_URL="http://127.0.0.1:8545"; go run ./cmd/deploy deploy
-#    将输出的 USDC / NFT 合约地址填入 config.yaml → chain.contracts
+#    put the printed USDC / NFT addresses into config.yaml → chain.contracts
 
-# 4. 启动平台（嵌入式 PG + 真实链索引）
+# 4. start the platform (embedded PG + real chain indexing)
 go run ./cmd/server
 
-# 5. 模拟用户行为（localchain 目录下）
-node userops.js who              # 查看演示账户
-node userops.js recharge 500     # 用户向热钱包转账 = 充值
-node userops.js mine 5           # 手动出块推进确认数（充值达 3 确认自动入账）
+# 5. simulate user behavior (inside localchain/)
+node userops.js who              # list demo accounts
+node userops.js recharge 500     # user transfers to the hot wallet = deposit
+node userops.js mine 5           # mine blocks to advance confirmations (deposit auto-posted at 3 confirmations)
 ```
 
-### 运行测试
+### Run Tests
 
 ```bash
 go test ./...
-# 集成测试自带嵌入式 PostgreSQL（首次运行自动下载二进制），无需外部数据库
+# integration tests ship their own embedded PostgreSQL (binary auto-downloaded on first run)
 ```
 
-### API 快速示例
+### API Quick Examples
 
 ```bash
 POST /api/v1/login                       # {"username":"admin","password":"123456"} → token
-POST /api/v1/check/manual                # {"check_type":"CEX_WALLET"} 手动对账
-GET  /api/v1/recharge/list               # 充值单列表
-GET  /api/v1/account/balance/1           # 账户余额
+POST /api/v1/check/manual                # {"check_type":"CEX_WALLET"} trigger reconciliation
+GET  /api/v1/recharge/list               # deposit order list
+GET  /api/v1/account/balance/1           # account balances
 ```
 
-完整接口与表结构见 [docs/api-and-schema.md](docs/api-and-schema.md)，架构设计见 [docs/architecture.md](docs/architecture.md)。
+Full API and schema documentation: [docs/api-and-schema.md](docs/api-and-schema.md) · architecture design: [docs/architecture.md](docs/architecture.md).
 
-## 2. 设计理念
+## 2. Design Principles
 
-1. **链上唯一可信源**：所有业务台账最终以链上数据为准，中台保证链下账与链上账本最终一致；
-2. **金融级不可篡改**：资金流水只增不改，纠错一律通过冲红（反向流水）完成，全程可审计；
-3. **事件幂等消费**：以 (TxHash, LogIndex) 为全局幂等键，链上事件无论重推多少次，只入账一次；
-4. **差错工单化**：一切自动无法消解的差异（对账不平、金额不符、链回滚）强制转工单，人工复核，系统禁止自动调账；
-5. **业务可插拔**：底座不感知具体业务语义，新业务通过注册事件分派、交易回调、对账维度的方式接入，不改底座代码。
+1. **The chain is the single source of truth**: all business ledgers ultimately defer to on-chain data; the platform guarantees eventual consistency between off-chain books and the chain;
+2. **Financial-grade immutability**: fund flows are insert-only; all corrections go through reversal entries (red-letter accounting), keeping the audit trail complete;
+3. **Idempotent event consumption**: (TxHash, LogIndex) is the global idempotency key — no matter how many times an event is redelivered, it is accounted for exactly once;
+4. **Errors become tickets**: every discrepancy that automation cannot resolve (reconciliation gaps, amount mismatches, chain reorgs) becomes a work order for human review — the system never auto-adjusts balances;
+5. **Pluggable businesses**: the foundation knows nothing about specific business semantics — new businesses register event handlers, transaction callbacks, and reconciliation dimensions without touching foundation code.
 
-## 3. 核心通用能力（公共底座）
+## 3. Core Platform Capabilities
 
-> 底座是本项目的核心。所有业务模块（含内置示例）都只依赖这一套服务。
+> The foundation is the heart of this project. All business modules (including the built-in demos) depend on this single set of services.
 
-### 3.1 链事件索引服务
-1. 订阅公链合约事件：ERC20 Transfer（稳定币/代币转账）、ERC721 Transfer（NFT 凭证转移），可扩展其他标准事件；
-2. 区间轮询拉块 + 同步位点持久化，支持断点续跑，服务重启不丢块、不重复消费；
-3. 可配置区块确认阈值（如充值需 N 个区块确认），未达确认数的交易暂不入账；
-4. 链重组/区块回滚检测：比对已入库事件所在区块哈希与当前链上哈希，自动识别被回滚区间，触发业务冲红与工单；
-5. 幂等：事件以 (TxHash, LogIndex) 唯一约束入库，重复推送自动去重；
-6. 事件按合约地址 + Topic 分派给已注册的业务处理器，索引器本身不感知业务。
+### 3.1 Chain Event Indexing
 
-### 3.2 交易网关
-1. 统一封装交易组装、签名、广播，业务侧只提交"业务类型 + 业务单据 ID + 目标地址 + 金额/TokenID"；
-2. 全生命周期状态机：已广播 → 已确认 → 最终不可逆 / 失败 / 超时待人工，状态持久化，服务重启可恢复；
-3. 按业务类型注册状态回调：确认、失败、超时三个关键节点通知业务层（入账、解冻、告警）；
-4. 交易长时间 Pending：定时扫描超时，告警并支持人工重发或撤销两种处置；
-5. 链上执行失败（revert/out of gas）：即时回调业务层，资金自动解冻回用户。
+1. Subscribes to on-chain contract events: ERC20 Transfer (stablecoins/tokens) and ERC721 Transfer (NFT certificates), extensible to other standards;
+2. Range-based block polling with persisted sync points — resumes after restart without missing blocks or double-consuming;
+3. Configurable confirmation threshold (e.g., deposits post only after N confirmations);
+4. Chain reorg / block rollback detection: compares stored block hashes against the current chain, identifies the affected range automatically, and triggers business reversals plus a ticket;
+5. Idempotency: events are stored under a (TxHash, LogIndex) unique constraint — duplicates are dropped automatically;
+6. Events are dispatched to registered business handlers by contract address + topic; the indexer itself is business-agnostic.
 
-### 3.3 资金台账中心
-1. 账户模型：用户账户 + 平台内部账户 + 业务专户（按业务自定义），多资产隔离记账；
-2. 台账流水：每一笔资金变动生成唯一流水号，记录变动前/后余额、业务单据、交易哈希，只允许插入，禁止修改删除（数据库触发器兜底）；
-3. 冲红机制：错账与链回滚通过反向冲红流水抵消，原流水永久保留，审计链完整；
-4. 资金锁：支持冻结/解冻语义，业务预扣（如提现）先冻结再正式扣减，杜绝并发超提；
-5. 余额快照：每日定时生成全账户快照，作为对账与审计基线。
+### 3.2 Transaction Gateway
 
-### 3.4 风控中心
-1. 地址黑白名单：黑名单地址的出入金直接拦截并生成工单；
-2. 限额风控：单笔限额、单日累计限额，超限自动转入人工审批流；
-3. 规则可扩展：地址风险标签、大额交易预警等。
+1. Unified transaction assembly, signing, and broadcasting — businesses only submit "biz type + biz order ID + target address + amount/tokenID";
+2. Full lifecycle state machine: Broadcasted → Confirmed → Final / Failed / Timeout-pending-review, with persistent state that survives restarts;
+3. Per-business-type status callbacks: confirmed, failed, and timed-out states notify the business layer (posting, unfreezing, alerting);
+4. Long-pending transactions: periodic timeout scanning raises alerts and supports both manual rebroadcast and cancellation;
+5. On-chain execution failures (revert / out of gas): immediate business callback — user funds are unfrozen automatically.
 
-### 3.5 对账中心
-1. 定时对账 + 手动触发；
-2. 对账数据源：链上真实数据（余额/发行量）vs 中台台账汇总；
-3. 对账维度按业务注册（内置：托管钱包、业务专户、资产凭证总量），结果分平账 / 单边账 / 金额不符；
-4. 不平自动生成资金差异工单，人工核查、冲红调账，系统不自动调账。
+### 3.3 Fund Ledger
 
-### 3.6 工单系统
-1. 工单类型：资金差异、提现失败、区块回滚、业务异常等，类型可扩展；
-2. 工单状态：待处理 → 处理中 → 复核中 → 已完结；
-3. 全程留痕：操作人、操作时间、处理备注，完整审计日志。
+1. Account model: user accounts + platform internal accounts + business-specific accounts (customizable per business), multi-asset isolated bookkeeping;
+2. Ledger flows: every fund movement produces a unique flow number recording before/after balances, the business order, and the tx hash — insert-only, updates and deletes blocked by database triggers;
+3. Reversal mechanism: errors and chain reorgs are corrected via offsetting reversal flows; original flows are preserved forever, keeping the audit chain intact;
+4. Fund locks: freeze/unfreeze semantics — withdrawals pre-freeze before final deduction, eliminating concurrent over-withdrawal;
+5. Balance snapshots: daily scheduled snapshots of all accounts serve as the reconciliation and audit baseline.
 
-## 4. 内置示例业务模块
+### 3.4 Risk Control
 
-> 以下三个业务域是底座能力的参考实现，演示"基于同一套底座构建不同业务"的模式。新的资产类、结算类业务可参照此结构接入。
+1. Address blacklist/whitelist: deposits/withdrawals involving blacklisted addresses are blocked immediately and generate a ticket;
+2. Limit checks: per-transaction and per-day cumulative limits — exceeding them routes to manual approval;
+3. Extensible rules: address risk tags, large-transaction alerts, etc.
 
-### 4.1 示例一：CEX 链上充提台账管理
-> 场景：交易所类平台的用户资产充值与提现，链为唯一资产事实来源。
+### 3.5 Reconciliation Center
 
-**核心单据**：充值订单、提现申请单、链交易回执、充提差异工单。
+1. Scheduled and on-demand reconciliation;
+2. Data sources: real on-chain data (balances/total supply) vs. platform ledger aggregates;
+3. Reconciliation dimensions are registered per business (built-in: custody wallet, business special account, asset certificate supply); results classify as matched / one-sided / amount-mismatch;
+4. Mismatches automatically produce fund-diff work orders for human review and reversal — the system never auto-adjusts.
 
-**充值（被动入账）**：用户转入平台热钱包 → 索引器捕获 Transfer 事件 → 黑名单/合约地址校验 → 等待确认数达标 → 台账记账入账；后续链回滚则自动冲红扣回并生成工单。
+### 3.6 Work Orders
 
-**提现（主动出金）**：用户申请 → 余额/限额/黑名单校验 → 预扣冻结（资金锁）→ 大额走风控初审 + 会计复核 → 交易网关广播上链 → 确认成功扣减冻结；链上失败自动解冻；超时转人工重发或撤销。
+1. Ticket types: fund differences, withdrawal failures, block rollbacks, business exceptions — extensible;
+2. Ticket states: Pending → In Progress → Under Review → Closed;
+3. Full traceability: operator, timestamp, and handling notes on every action.
 
-**业务规则**：资金变动必写流水；提现先冻结后扣减；同一交易 Hash 只处理一次。
+## 4. Built-in Demo Business Modules
 
-### 4.2 示例二：RWA 实物资产凭证管理
-> 场景：现实世界资产（债券、不动产、应收账款等）链上凭证化，ERC721 凭证代表资产权益，兑付使用稳定币结算。
+> The following three business domains are reference implementations of the foundation, demonstrating how different businesses build on the same base. New asset or settlement businesses can follow the same pattern.
 
-**核心单据**：资产登记单、凭证发行单、赎回兑付申请单、兑付异常工单。
+### 4.1 Demo 1: CEX On-Chain Deposit/Withdrawal Ledger
 
-**登记与发行**：运营录入资产信息（类型、估值、到期日、法律文件哈希）→ 风控审核 → 创建发行单，交易网关 Mint 凭证 → 链上确认后台账记录凭证归属；Mint 失败生成工单可重试。
+> Scenario: user asset deposits and withdrawals for exchange-type platforms, with the chain as the single source of asset truth.
 
-**赎回兑付**：持有人申请赎回 → 链上校验凭证所有权 → 风控审核 → 触发稳定币结算单 → 结算链上成功后 Burn 凭证 → 台账结清；任一环节失败生成工单人工处置。
+**Core orders**: deposit order, withdrawal request, on-chain transaction receipt, deposit/withdrawal diff ticket.
 
-**业务规则**：法律文件不上链（仅存哈希）；一份资产对应唯一凭证；兑付使用业务专户资金。
+**Deposits (passive inflow)**: user transfers to the platform hot wallet → indexer captures the Transfer event → blacklist/contract validation → waits for confirmation threshold → ledger posting; a later chain reorg automatically reverses the posting and raises a ticket.
 
-### 4.3 示例三：稳定币结算与储备对账
-> 场景：RWA 兑付、平台内部结算等以稳定币（USDC/USDT）作为结算货币的通用资金结算与对账。
+**Withdrawals (active outflow)**: user request → balance/limit/blacklist checks → pre-freeze (fund lock) → large amounts go through risk review + accountant review → transaction gateway broadcasts → confirmed success deducts the frozen funds; on-chain failure auto-unfreezes; timeouts go to manual rebroadcast or cancellation.
 
-**核心单据**：结算申请单、入账流水、储备对账差异工单。
+**Business rules**: every fund movement writes a flow; withdrawals freeze before deducting; a transaction hash is processed exactly once.
 
-**流程**：业务触发生成结算单 → 会计/风控审批 → 交易网关发起 ERC20 转账 → 索引器回捕 Transfer 事件校验（收付方、金额、业务关联）→ 台账更新专户 → 结算单完结。
+### 4.2 Demo 2: RWA (Real-World Asset) Certificates
 
-**每日储备对账**：链上专户真实余额 vs 台账专户余额，不平自动生成差异工单，人工核查调账。
+> Scenario: on-chain certification of real-world assets (bonds, real estate, receivables...); an ERC721 certificate represents asset ownership, redemption settles in stablecoin.
 
-**业务规则**：稳定币专户独立隔离；对账差异必须人工复核，系统不自动调账。
+**Core orders**: asset registration, certificate issuance, redemption application, redemption exception ticket.
 
-## 5. 业务扩展指南（接入新业务）
+**Registration & issuance**: operations registers asset info (type, valuation, maturity, legal document hash) → risk review → issuance order created, gateway mints the certificate → on-chain confirmation updates ledger ownership; a failed mint creates a retryable ticket.
 
-新业务模块不修改底座代码，按以下方式接入：
+**Redemption**: holder applies → on-chain ownership check → risk review → stablecoin settlement order → settlement confirmed on chain → certificate burned → ledger closed; any failure produces a ticket for manual handling.
 
-1. **消费链事件**：向索引器注册合约地址与事件处理器，接收标准化后的 Transfer/自定义事件；
-2. **发起链交易**：调用交易网关提交广播，注册本业务的 CONFIRMED/FAILED/TIMEOUT 回调处理入账与解冻；
-3. **记账**：通过台账中心完成入账/扣减/冻结/解冻/冲红，流水自动落审计链；
-4. **风控**：复用黑白名单与限额校验；业务特有规则可在业务层前置校验；
-5. **对账**：向对账中心注册本业务的链上数据源与台账汇总口径；
-6. **异常处置**：差异与告警统一走工单系统，保证全链路留痕。
+**Business rules**: legal documents never go on chain (hash only); one asset maps to exactly one certificate; redemption uses the business special account.
 
-## 6. 角色与权限
+### 4.3 Demo 3: Stablecoin Settlement & Reserve Reconciliation
 
-| 角色 | 权限范围 |
+> Scenario: generic stablecoin (USDC/USDT) settlement and reconciliation for RWA redemption, internal transfers, etc.
+
+**Core orders**: settlement order, posting flow, reserve reconciliation diff ticket.
+
+**Flow**: business triggers a settlement order → accountant/risk approval → gateway performs the ERC20 transfer → indexer captures the Transfer event and validates (parties, amount, business linkage) → ledger updates the special account → order closed.
+
+**Daily reserve reconciliation**: real on-chain special-account balance vs. ledger balance; mismatches auto-produce diff tickets for human review.
+
+**Business rules**: stablecoin special accounts are isolated; reconciliation gaps always require human review — no auto-adjustment.
+
+## 5. Extending the Platform (Adding a New Business)
+
+New business modules never modify foundation code. Integration steps:
+
+1. **Consume chain events**: register contract addresses and event handlers with the indexer, receive standardized Transfer/custom events;
+2. **Submit chain transactions**: call the transaction gateway, register CONFIRMED/FAILED/TIMEOUT callbacks to post and unfreeze;
+3. **Bookkeeping**: post/deduct/freeze/unfreeze/reverse through the ledger — audit flows are written automatically;
+4. **Risk control**: reuse blacklist and limit checks; business-specific rules live in the business layer;
+5. **Reconciliation**: register the business's on-chain data source and ledger aggregation with the reconciliation center;
+6. **Error handling**: all discrepancies and alerts flow through the work order system, keeping the full audit trail.
+
+## 6. Roles and Permissions
+
+| Role | Scope |
 | ---- | ---- |
-| 平台运营 | 业务单据录入（资产登记、凭证发行、提现申请等）、查看业务单据；不可操作资金调账 |
-| 资金会计 | 对账执行、差异工单处理、台账复核、资金调账审批；不可修改风控黑白名单 |
-| 风控专员 | 维护地址黑白名单、配置风控阈值、审核大额充提/兑付申请；不可直接改台账余额 |
-| 系统管理员 | RBAC 权限管理、系统参数配置（区块确认数、RPC 节点配置），不参与业务审批 |
+| Platform Operator | Creates business orders (asset registration, certificate issuance, withdrawal requests...), views orders; cannot adjust funds |
+| Fund Accountant | Runs reconciliation, handles diff tickets, reviews ledger, approves adjustments; cannot modify risk blacklists |
+| Risk Officer | Maintains address blacklists, configures risk thresholds, reviews large deposits/withdrawals/redemptions; cannot change ledger balances directly |
+| System Administrator | RBAC management, system parameters (confirmation thresholds, RPC endpoints); not involved in business approvals |
 
-## 7. 统一异常场景清单
+## 7. Unified Exception Scenario Checklist
 
-1. 链事件重复推送：交易 Hash 幂等，重复消息直接丢弃，不会重复记账；
-2. 交易 Pending 长时间不打包：超时告警，人工决策重发或撤销；
-3. 链分叉、区块回滚：识别已确认区块被回滚，台账自动冲红，生成工单；
-4. 链上金额和业务单据金额不匹配：拒绝入账，生成差异工单；
-5. RPC 节点不稳定、调用超时：重试策略 + 熔断，避免脏数据；
-6. 风控拦截场景：黑名单地址交易直接拦截，不记账；
-7. 提现预扣冻结后，链交易失败：自动解冻用户余额，生成失败工单；
-8. 对账单边账：链上有记录、台账没记，或台账记了、链上无记录，全部落工单。
+1. Duplicate event delivery: tx-hash idempotency drops duplicates — no double posting;
+2. Transaction pending too long: timeout alert, human decision to rebroadcast or cancel;
+3. Chain fork / block rollback: detects that confirmed blocks were rolled back, auto-reverses ledger entries, raises a ticket;
+4. On-chain amount ≠ business order amount: posting rejected, diff ticket raised;
+5. Unstable RPC endpoints: retry with exponential backoff + circuit breaker, protecting data integrity;
+6. Risk interception: blacklisted-address transactions are blocked and never booked;
+7. Withdrawal frozen but on-chain tx failed: user funds auto-unfrozen, failure ticket raised;
+8. One-sided reconciliation: record exists on chain but not in the ledger (or vice versa) — all go to tickets.
 
-## 8. 非功能需求
+## 8. Non-Functional Requirements
 
-1. 可审计：所有业务操作、资金变动、工单操作全部留日志，不可删除；
-2. 最终一致性：链上数据是可信源，中台台账最终和链上保持一致，允许短暂延迟；
-3. 可配置：区块确认阈值、风控限额、RPC 节点地址，后台可配置无需改代码；
-4. 可观测：业务告警（大额交易、对账不平、RPC 异常）。
+1. Auditable: all business operations, fund movements, and ticket actions are logged and immutable;
+2. Eventual consistency: on-chain data is the trusted source; the platform converges to it, tolerating short delays;
+3. Configurable: confirmation thresholds, risk limits, RPC endpoints — hot-reloadable via admin API without code changes;
+4. Observable: business alerts (large transactions, reconciliation gaps, RPC failures) with webhook delivery.
 
-## 9. 业务范围外（明确排除，防止范围无限膨胀）
+## 9. Explicitly Out of Scope
 
-1. 不开发 Solidity 智能合约；只调用现有公链合约；
-2. 不做 KYC 身份核验模块（可预留接口，不实现）；
-3. 不做前端用户交易页面；仅管理后台 + 服务接口；
-4. 不做 OTC、币币撮合交易引擎；
-5. 不涉及稳定币储备审计第三方对接（仅中台内部对账）。
+1. No Solidity smart contract development — only existing public chain contracts are called;
+2. No KYC/identity verification module (interface reserved, not implemented);
+3. No end-user trading frontend — admin console and service APIs only;
+4. No OTC or order-book matching engine;
+5. No third-party stablecoin reserve audit integration (internal reconciliation only).
+
+## License
+
+[MIT](LICENSE)

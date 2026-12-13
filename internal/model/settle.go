@@ -6,46 +6,46 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// ---- 稳定币结算状态 ----
+// ---- stablecoin settlement statuses ----
 const (
-	SettleWaitAudit    = "WAIT_AUDIT"    // 待审核
-	SettleAuditPass    = "AUDIT_PASS"    // 审核通过（已广播）
-	SettleChainSuccess = "CHAIN_SUCCESS" // 链上成功（终态）
-	SettleChainFail    = "CHAIN_FAIL"    // 链上失败（终态）
+	SettleWaitAudit    = "WAIT_AUDIT"    // awaiting review
+	SettleAuditPass    = "AUDIT_PASS"    // review passed (broadcast)
+	SettleChainSuccess = "CHAIN_SUCCESS" // on-chain success (terminal)
+	SettleChainFail    = "CHAIN_FAIL"    // on-chain failure (terminal)
 )
 
-// ---- 对账类型 ----
+// ---- reconciliation types ----
 const (
-	CheckTypeCexWallet     = "CEX_WALLET"     // 链上热钱包 vs 用户负债和
-	CheckTypeStableSpecial = "STABLE_SPECIAL" // 链上稳定币专户 vs 台账专户
-	CheckTypeRwa           = "RWA"            // 链上凭证总量 vs 台账份额
+	CheckTypeCexWallet     = "CEX_WALLET"     // on-chain hot wallet vs sum of user liabilities
+	CheckTypeStableSpecial = "STABLE_SPECIAL" // on-chain stablecoin account vs ledger dedicated account
+	CheckTypeRwa           = "RWA"            // on-chain certificates vs ledger shares
 )
 
-// ---- 对账结果 ----
+// ---- reconciliation results ----
 const (
-	CheckResultEqual          = "EQUAL"           // 平账
-	CheckResultSideAccount    = "SIDE_ACCOUNT"    // 单边账
-	CheckResultAmountNotMatch = "AMOUNT_NOT_MATCH" // 金额不符
+	CheckResultEqual          = "EQUAL"            // balanced
+	CheckResultSideAccount    = "SIDE_ACCOUNT"     // one-sided entry
+	CheckResultAmountNotMatch = "AMOUNT_NOT_MATCH" // amounts do not match
 )
 
-// ---- 工单类型 ----
+// ---- work order types ----
 const (
-	WorkTypeFundDiff      = "FUND_DIFF"       // 资金差异
-	WorkTypeWithdrawFail  = "WITHDRAW_FAIL"   // 提现失败/超时告警
-	WorkTypeBlockRollback = "BLOCK_ROLLBACK"  // 区块回滚
-	WorkTypeRwaRedeemFail = "RWA_REDEEM_FAIL" // RWA赎回失败
-	WorkTypeRiskAlert     = "RISK_ALERT"      // 风控预警（风险标签地址命中）
+	WorkTypeFundDiff      = "FUND_DIFF"       // fund difference
+	WorkTypeWithdrawFail  = "WITHDRAW_FAIL"   // withdrawal failure/timeout alert
+	WorkTypeBlockRollback = "BLOCK_ROLLBACK"  // block rollback
+	WorkTypeRwaRedeemFail = "RWA_REDEEM_FAIL" // RWA redemption failure
+	WorkTypeRiskAlert     = "RISK_ALERT"      // risk alert (risky address tag hit)
 )
 
-// ---- 工单状态 ----
+// ---- work order statuses ----
 const (
-	WorkOrderPending    = "PENDING"    // 待处理
-	WorkOrderProcessing = "PROCESSING" // 处理中
-	WorkOrderReview     = "REVIEW"     // 待复核
-	WorkOrderFinished   = "FINISHED"   // 已完结
+	WorkOrderPending    = "PENDING"    // pending
+	WorkOrderProcessing = "PROCESSING" // processing
+	WorkOrderReview     = "REVIEW"     // awaiting review
+	WorkOrderFinished   = "FINISHED"   // finished
 )
 
-// StablecoinSettleOrder 稳定币结算申请单表 t_stablecoin_settle_order
+// StablecoinSettleOrder is the stablecoin settlement request table t_stablecoin_settle_order.
 type StablecoinSettleOrder struct {
 	ID              int64           `json:"id" gorm:"primaryKey"`
 	SettleNo        string          `json:"settle_no"`
@@ -64,7 +64,7 @@ type StablecoinSettleOrder struct {
 
 func (StablecoinSettleOrder) TableName() string { return "t_stablecoin_settle_order" }
 
-// CheckRecord 对账记录表 t_check_record
+// CheckRecord is the reconciliation record table t_check_record.
 type CheckRecord struct {
 	ID            int64           `json:"id" gorm:"primaryKey"`
 	CheckNo       string          `json:"check_no"`
@@ -78,7 +78,7 @@ type CheckRecord struct {
 
 func (CheckRecord) TableName() string { return "t_check_record" }
 
-// WorkOrder 工单表 t_work_order（差异/告警全生命周期，appendNote留痕）
+// WorkOrder is the work order table t_work_order (full lifecycle of differences/alerts, with appendNote audit trail).
 type WorkOrder struct {
 	ID             int64     `json:"id" gorm:"primaryKey"`
 	OrderNo        string    `json:"order_no"`

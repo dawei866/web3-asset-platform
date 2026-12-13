@@ -1,12 +1,14 @@
-// Package resilience 重试与熔断：RPC 不稳定场景的容错底座（需求：重试策略+熔断，避免节点故障放大）
+// Package resilience provides retry and circuit breaking: a fault-tolerance base for unstable RPCs
+// (requirement: retry policy + circuit breaker to avoid amplifying node failures).
 package resilience
 
 import (
 	"time"
 )
 
-// Do 指数退避重试：fn 返回 nil 即成功停止；attempts 为总尝试次数（含首次）
-// baseDelay 为首次重试前等待时长，之后每次翻倍
+// Do retries with exponential backoff: stops as soon as fn returns nil; attempts is the
+// total number of tries (including the first). baseDelay is the wait before the first
+// retry; each subsequent wait doubles.
 func Do(attempts int, baseDelay time.Duration, fn func() error) error {
 	if attempts < 1 {
 		attempts = 1
@@ -23,24 +25,26 @@ func Do(attempts int, baseDelay time.Duration, fn func() error) error {
 	return err
 }
 
-// 熔断器状态
+// Circuit breaker states
 const (
-	StateClosed = "CLOSED"     // 正常放行
-	StateOpen    = "OPEN"      // 熔断打开（拒绝请求）
-	StateHalfOpen = "HALF_OPEN" // 半开（放行试探）
+	StateClosed   = "CLOSED"    // normal, requests pass through
+	StateOpen     = "OPEN"      // circuit open (requests rejected)
+	StateHalfOpen = "HALF_OPEN" // half-open (allows one probe request)
 )
 
-// Circuit 简单熔断器：连续失败达阈值打开，冷却期满进入半开放行一次试探；
-// 试探成功闭合，失败重新打开。适用于区块轮询等周期性外部调用。
+// Circuit is a simple circuit breaker: opens after consecutive failures reach the threshold,
+// moves to half-open after the cooldown expires and allows a single probe;
+// a successful probe closes it, a failed one reopens it. Suitable for periodic external
+// calls such as block polling.
 type Circuit struct {
-	failThreshold int           // 连续失败阈值
-	cooldown      time.Duration // 打开后冷却时长
+	failThreshold int           // consecutive failure threshold
+	cooldown      time.Duration // cooldown after opening
 	state         string
 	fails         int
 	openedAt      time.Time
 }
 
-// NewCircuit 构造熔断器
+// NewCircuit constructs a circuit breaker.
 func NewCircuit(failThreshold int, cooldown time.Duration) *Circuit {
 	if failThreshold < 1 {
 		failThreshold = 5
@@ -48,13 +52,14 @@ func NewCircuit(failThreshold int, cooldown time.Duration) *Circuit {
 	return &Circuit{failThreshold: failThreshold, cooldown: cooldown, state: StateClosed}
 }
 
-// State 当前状态
+// State returns the current state.
 func (c *Circuit) State() string { return c.state }
 
-// Fails 当前连续失败计数（观测用）
+// Fails returns the current consecutive failure count (for observability).
 func (c *Circuit) Fails() int { return c.fails }
 
-// Allow 是否放行本轮调用（OPEN 且冷却未到 → 拒绝；冷却到 → 半开放行试探）
+// Allow reports whether this call may proceed (OPEN before cooldown expires → reject;
+// cooldown elapsed → half-open and allow a probe).
 func (c *Circuit) Allow() bool {
 	switch c.state {
 	case StateOpen:
@@ -68,7 +73,8 @@ func (c *Circuit) Allow() bool {
 	}
 }
 
-// Record 上报一次调用结果：成功闭合归零；失败计数，达阈值打开
+// Record reports one call outcome: a success closes and resets the counter;
+// failures increment the counter and open the circuit once the threshold is reached.
 func (c *Circuit) Record(ok bool) {
 	if ok {
 		c.fails = 0

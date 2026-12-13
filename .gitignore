@@ -1,13 +1,13 @@
-# Go 构建产物
+# Go build artifacts
 *.exe
 *.test
 *.out
 
-# 运行时生成（嵌入式 PostgreSQL 数据目录、服务日志）
+# Runtime-generated files (embedded PostgreSQL data directory, server log)
 pgdata-server/
 server_run.log
 
-# localchain（Hardhat 本地链工具）
+# localchain (Hardhat local-chain tooling)
 localchain/node_modules/
 localchain/build/
 localchain/cache/
@@ -17,6 +17,6 @@ localchain/cache/
 .vscode/
 *.swp
 
-# 系统文件
+# OS files
 .DS_Store
 Thumbs.db

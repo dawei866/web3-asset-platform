@@ -1,4 +1,4 @@
-// Package inttest 集成测试入口：启动嵌入式 PostgreSQL 后运行全部用例
+// Package inttest is the integration test entry point: it starts an embedded PostgreSQL and runs all test cases
 package inttest
 
 import (

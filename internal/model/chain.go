@@ -6,32 +6,32 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// ---- 链事件状态 ----
+// ---- chain event statuses ----
 const (
-	EventStatusPending   = "PENDING"   // 已入库待处理
-	EventStatusProcessed = "PROCESSED" // 业务已消费
-	EventStatusDiscarded = "DISCARDED" // 校验不通过丢弃
-	EventStatusRollback  = "ROLLBACK"  // 已被链重组回滚
+	EventStatusPending   = "PENDING"   // persisted, awaiting processing
+	EventStatusProcessed = "PROCESSED" // consumed by business
+	EventStatusDiscarded = "DISCARDED" // discarded after failing validation
+	EventStatusRollback  = "ROLLBACK"  // reverted by a chain reorg
 )
 
-// ---- 交易网关状态机 ----
+// ---- transaction gateway state machine ----
 const (
-	TxStatusBroadcasted    = "BROADCASTED"     // 已广播待打包
-	TxStatusConfirmed      = "CONFIRMED"       // 确认数达标（业务可入账）
-	TxStatusFinal          = "FINAL"           // 最终不可逆
-	TxStatusFailed         = "FAILED"          // 广播失败/链上revert
-	TxStatusPendingTimeout = "PENDING_TIMEOUT" // 长时间未打包，转人工
+	TxStatusBroadcasted    = "BROADCASTED"     // broadcast, awaiting mining
+	TxStatusConfirmed      = "CONFIRMED"       // confirmation threshold reached (safe to credit)
+	TxStatusFinal          = "FINAL"           // final and irreversible
+	TxStatusFailed         = "FAILED"          // broadcast failure / on-chain revert
+	TxStatusPendingTimeout = "PENDING_TIMEOUT" // unmined for too long, escalated to manual handling
 )
 
-// ---- 广播交易业务类型 ----
+// ---- broadcast transaction business types ----
 const (
-	BizTypeWithdraw       = "CEX_WITHDRAW"   // 提现上链
-	BizTypeStableTransfer = "STABLE_TRANSFER" // 稳定币结算转账
-	BizTypeRwaMint        = "RWA_MINT"       // RWA凭证铸造
-	BizTypeRwaBurn        = "RWA_BURN"       // RWA凭证销毁
+	BizTypeWithdraw       = "CEX_WITHDRAW"    // withdrawal on-chain
+	BizTypeStableTransfer = "STABLE_TRANSFER" // stablecoin settlement transfer
+	BizTypeRwaMint        = "RWA_MINT"        // RWA certificate minting
+	BizTypeRwaBurn        = "RWA_BURN"        // RWA certificate burning
 )
 
-// ChainSyncPoint 区块同步位点 t_chain_sync_point（断点续跑）
+// ChainSyncPoint is the block sync checkpoint t_chain_sync_point (resumable runs).
 type ChainSyncPoint struct {
 	ID              int64     `json:"id" gorm:"primaryKey"`
 	ChainID         int64     `json:"chain_id"`
@@ -43,7 +43,7 @@ type ChainSyncPoint struct {
 
 func (ChainSyncPoint) TableName() string { return "t_chain_sync_point" }
 
-// ChainEventRaw 链原始事件日志 t_chain_event_raw（(tx_hash,log_index) 唯一幂等）
+// ChainEventRaw is the raw chain event log t_chain_event_raw ((tx_hash,log_index) unique idempotency).
 type ChainEventRaw struct {
 	ID              int64     `json:"id" gorm:"primaryKey"`
 	ChainID         int64     `json:"chain_id"`
@@ -60,7 +60,7 @@ type ChainEventRaw struct {
 
 func (ChainEventRaw) TableName() string { return "t_chain_event_raw" }
 
-// ChainBroadcastTx 链广播交易状态机 t_chain_broadcast_tx
+// ChainBroadcastTx is the chain broadcast transaction state machine t_chain_broadcast_tx.
 type ChainBroadcastTx struct {
 	ID          int64           `json:"id" gorm:"primaryKey"`
 	BizType     string          `json:"biz_type"`

@@ -1,4 +1,4 @@
-// Package middleware 接入层中间件：JWT认证 + RBAC角色权限
+// Package middleware access-layer middleware: JWT authentication + RBAC role permissions
 package middleware
 
 import (
@@ -19,17 +19,17 @@ const (
 	CtxKeyRole     = "ctx_role"
 )
 
-// AuthJWT JWT 认证中间件
+// AuthJWT is the JWT authentication middleware
 func AuthJWT() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") {
-			resp.Abort(c, http.StatusUnauthorized, e.CodeUnauthorized, "缺少 Bearer Token")
+			resp.Abort(c, http.StatusUnauthorized, e.CodeUnauthorized, "missing Bearer token")
 			return
 		}
 		claims, err := jwtx.ParseToken(strings.TrimPrefix(header, "Bearer "))
 		if err != nil {
-			resp.Abort(c, http.StatusUnauthorized, e.CodeUnauthorized, "Token无效或已过期")
+			resp.Abort(c, http.StatusUnauthorized, e.CodeUnauthorized, "token invalid or expired")
 			return
 		}
 		c.Set(CtxKeyUserID, claims.UserID)
@@ -39,7 +39,7 @@ func AuthJWT() gin.HandlerFunc {
 	}
 }
 
-// RequireRoles RBAC 角色校验；留空表示登录即可访问
+// RequireRoles enforces RBAC roles; empty means any authenticated user has access
 func RequireRoles(roles ...string) gin.HandlerFunc {
 	allowAll := len(roles) == 0
 	allowed := map[string]bool{}
@@ -56,11 +56,11 @@ func RequireRoles(roles ...string) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		resp.Abort(c, http.StatusForbidden, e.CodeForbidden, "当前角色("+role+")无权限执行该操作")
+		resp.Abort(c, http.StatusForbidden, e.CodeForbidden, "current role ("+role+") is not allowed to perform this operation")
 	}
 }
 
-// CurrentUser 获取当前登录用户（处理器使用）
+// CurrentUser returns the current authenticated user (for handlers)
 func CurrentUser(c *gin.Context) (userID int64, role string) {
 	uid, _ := c.Get(CtxKeyUserID)
 	roleStr, _ := c.Get(CtxKeyRole)

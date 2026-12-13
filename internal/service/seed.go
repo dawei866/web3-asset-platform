@@ -15,14 +15,14 @@ import (
 	"web3-asset-platform/internal/pkg/u"
 )
 
-// 演示用户充值地址（同时也是 t_account.external_user_id，充值归账匹配依据）
+// Demo user deposit addresses (also used as t_account.external_user_id, the matching key for deposit crediting)
 const (
 	DemoUser1Address = "0xa111111111111111111111111111111111111111"
 	DemoUser2Address = "0xb222222222222222222222222222222222222222"
 	DemoBlackAddress = "0x9999999999999999999999999999999999999999"
 )
 
-// SeedService 初始化种子数据（幂等，可重复执行）
+// SeedService initializes seed data (idempotent, safe to run repeatedly)
 type SeedService struct {
 	db     *gorm.DB
 	ledger *LedgerService
@@ -31,7 +31,7 @@ type SeedService struct {
 	mock   chain.MockController
 }
 
-// NewSeedService 构造；mock 非 nil 时同步初始化模拟链余额，保证对账初始平账
+// NewSeedService constructs the service; when mock is non-nil it also seeds the mock chain balances so reconciliation starts balanced
 func NewSeedService(db *gorm.DB, ledger *LedgerService, cfg *config.Config, client chain.Client) *SeedService {
 	var mc chain.MockController
 	if m, ok := client.(*chain.MockChain); ok {
@@ -40,7 +40,7 @@ func NewSeedService(db *gorm.DB, ledger *LedgerService, cfg *config.Config, clie
 	return &SeedService{db: db, ledger: ledger, cfg: cfg, client: client, mock: mc}
 }
 
-// Run 执行全部种子初始化
+// Run performs all seed initialization
 func (s *SeedService) Run() error {
 	if s.cfg.Chain.Driver != "mock" && s.mock != nil {
 		s.mock = nil
@@ -62,10 +62,10 @@ func (s *SeedService) Run() error {
 
 func (s *SeedService) seedRoles() error {
 	roles := []model.SysRole{
-		{RoleCode: model.RoleAdmin, RoleName: "系统管理员", Description: "RBAC权限管理、系统参数配置"},
-		{RoleCode: model.RoleOperator, RoleName: "平台运营", Description: "RWA资产录入、凭证发行申请、查看业务单据"},
-		{RoleCode: model.RoleAccountant, RoleName: "资金会计", Description: "对账执行、差异工单处理、台账复核、资金调账审批"},
-		{RoleCode: model.RoleRisk, RoleName: "风控专员", Description: "地址黑白名单、风控阈值、大额充提审核"},
+		{RoleCode: model.RoleAdmin, RoleName: "System Administrator", Description: "RBAC permission management and system parameter configuration"},
+		{RoleCode: model.RoleOperator, RoleName: "Platform Operations", Description: "RWA asset data entry, certificate issuance requests, and viewing business documents"},
+		{RoleCode: model.RoleAccountant, RoleName: "Fund Accountant", Description: "Reconciliation execution, discrepancy work order handling, ledger review, and fund adjustment approval"},
+		{RoleCode: model.RoleRisk, RoleName: "Risk Specialist", Description: "Address blacklists/whitelists, risk thresholds, and large deposit/withdrawal review"},
 	}
 	for _, r := range roles {
 		var cnt int64
@@ -86,10 +86,10 @@ func (s *SeedService) seedUsers() error {
 		return err
 	}
 	users := []model.SysUser{
-		{Username: "admin", RealName: "系统管理员", RoleCode: model.RoleAdmin},
-		{Username: "operator", RealName: "平台运营", RoleCode: model.RoleOperator},
-		{Username: "accountant", RealName: "资金会计", RoleCode: model.RoleAccountant},
-		{Username: "risk", RealName: "风控专员", RoleCode: model.RoleRisk},
+		{Username: "admin", RealName: "System Administrator", RoleCode: model.RoleAdmin},
+		{Username: "operator", RealName: "Platform Operations", RoleCode: model.RoleOperator},
+		{Username: "accountant", RealName: "Fund Accountant", RoleCode: model.RoleAccountant},
+		{Username: "risk", RealName: "Risk Specialist", RoleCode: model.RoleRisk},
 	}
 	for _, usr := range users {
 		var cnt int64
@@ -114,7 +114,7 @@ func (s *SeedService) seedBlacklist() error {
 			ChainID:    s.cfg.Chain.ChainID,
 			Address:    u.NormalizeAddress(DemoBlackAddress),
 			RiskTag:    model.RiskTagBlack,
-			Remark:     "演示黑名单地址：该地址充值将被拦截、提现目标命中将被拒绝",
+			Remark:     "Demo blacklisted address: deposits from this address are intercepted, and withdrawals targeting it are rejected",
 			OperatorID: 1,
 		}
 		if err := s.db.Create(&entry).Error; err != nil {
@@ -126,17 +126,17 @@ func (s *SeedService) seedBlacklist() error {
 
 func (s *SeedService) seedAccounts() error {
 	type accDef struct {
-		typ    string
-		ext    string
-		memo   string
-		seed   decimal.Decimal // USDC 初始余额（0表示不初始化）
+		typ  string
+		ext  string
+		memo string
+		seed decimal.Decimal // initial USDC balance (0 means skip seeding)
 	}
 	defs := []accDef{
-		{model.AccountTypeUser, DemoUser1Address, "演示用户1(充值地址=external_user_id)", decimal.NewFromInt(10000)},
-		{model.AccountTypeUser, DemoUser2Address, "演示用户2(充值地址=external_user_id)", decimal.NewFromInt(5000)},
-		{model.AccountTypePlatformHot, "", "平台热钱包账户", decimal.Zero},
-		{model.AccountTypeRwaSpecial, "", "RWA资产专户", decimal.Zero},
-		{model.AccountTypeStableSpecial, "", "稳定币结算专户", decimal.NewFromInt(100000)},
+		{model.AccountTypeUser, DemoUser1Address, "Demo user 1 (deposit address = external_user_id)", decimal.NewFromInt(10000)},
+		{model.AccountTypeUser, DemoUser2Address, "Demo user 2 (deposit address = external_user_id)", decimal.NewFromInt(5000)},
+		{model.AccountTypePlatformHot, "", "Platform hot wallet account", decimal.Zero},
+		{model.AccountTypeRwaSpecial, "", "RWA asset dedicated account", decimal.Zero},
+		{model.AccountTypeStableSpecial, "", "Stablecoin settlement dedicated account", decimal.NewFromInt(100000)},
 	}
 	var userLiability decimal.Decimal = zero
 	for _, d := range defs {
@@ -148,12 +148,12 @@ func (s *SeedService) seedAccounts() error {
 			if err := s.db.Create(&acc).Error; err != nil {
 				return err
 			}
-			log.Printf("[seed] 账户已创建 type=%s id=%d", d.typ, acc.ID)
+			log.Printf("[seed] account created type=%s id=%d", d.typ, acc.ID)
 		} else if err != nil {
 			return err
 		}
 		if !d.seed.IsZero() {
-			// 初始资金入账（幂等：已有流水则跳过）
+			// Initial fund crediting (idempotent: skipped when flows already exist)
 			var cnt int64
 			s.db.Model(&model.FundFlow{}).
 				Where("account_id = ? AND biz_type = ?", acc.ID, "SEED").Count(&cnt)
@@ -166,7 +166,7 @@ func (s *SeedService) seedAccounts() error {
 						FlowType:    model.FlowTypeRecharge,
 						BizType:     "SEED",
 						BizID:       acc.ID,
-						Remark:      "初始种子资金入账",
+						Remark:      "Initial seed fund crediting",
 					})
 				})
 				if err != nil {
@@ -176,7 +176,7 @@ func (s *SeedService) seedAccounts() error {
 					userLiability = userLiability.Add(d.seed)
 				}
 				if d.typ == model.AccountTypeStableSpecial {
-					// 同步mock链上专户余额（保证初始对账平账）
+					// Sync the mock on-chain special account balance (keeps the initial reconciliation balanced)
 					if s.mock != nil {
 						s.mock.(*chain.MockChain).SeedBalance(
 							s.cfg.Chain.Contracts.USDC, s.cfg.Chain.StableWalletAddress,
@@ -186,7 +186,7 @@ func (s *SeedService) seedAccounts() error {
 			}
 		}
 	}
-	// mock链上热钱包余额 = 用户负债总和（链上真实余额基线）
+	// Mock on-chain hot wallet balance = total user liabilities (baseline of the real on-chain balance)
 	if s.mock != nil && !userLiability.IsZero() {
 		mc := s.mock.(*chain.MockChain)
 		_ = mc
@@ -203,14 +203,14 @@ func (s *SeedService) seedSyncPoints() error {
 		s.db.Model(&model.ChainSyncPoint{}).
 			Where("chain_id = ? AND contract_address = ?", s.cfg.Chain.ChainID, u.NormalizeAddress(c)).Count(&cnt)
 		if cnt == 0 {
-			// LastSyncedBlock=-1：首轮同步从创世块 0 起扫（Hardhat 首笔部署/铸造在块0，不可跳过）
+			// LastSyncedBlock=-1: the first sync round scans from genesis block 0 (the first Hardhat deployment/mint sits in block 0 and must not be skipped)
 			sp := model.ChainSyncPoint{
 				ChainID:         s.cfg.Chain.ChainID,
 				ContractAddress: u.NormalizeAddress(c),
 				LastSyncedBlock: -1,
 			}
 			if err := s.db.Create(&sp).Error; err != nil {
-				return fmt.Errorf("初始化同步位点失败: %w", err)
+				return fmt.Errorf("failed to initialize sync position: %w", err)
 			}
 		}
 	}

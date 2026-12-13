@@ -1,10 +1,10 @@
-// solc 编译脚本：编译两个测试合约，输出部署字节码（.bin）与 ABI（.abi）
+// solc compile script: compiles the two test contracts, outputting deployment bytecode (.bin) and ABI (.abi)
 const solc = require('solc');
 const fs = require('fs');
 const path = require('path');
 
-const deployDir = path.join(__dirname, '..', 'deploy'); // 合约源码目录（仓库 deploy/）
-const outDir = path.join(__dirname, 'build');           // 编译产物输出 localchain/build/
+const deployDir = path.join(__dirname, '..', 'deploy'); // Contract source directory (repo deploy/)
+const outDir = path.join(__dirname, 'build');           // Build output directory: localchain/build/
 fs.mkdirSync(outDir, { recursive: true });
 
 const contracts = {
@@ -24,7 +24,7 @@ for (const [name, src] of Object.entries(contracts)) {
   };
   const out = JSON.parse(solc.compile(JSON.stringify(input)));
   if (out.errors && out.errors.some(e => e.severity === 'error')) {
-    console.error(`[${name}] 编译失败:\n` + out.errors.filter(e => e.severity === 'error').join('\n'));
+    console.error(`[${name}] compilation failed:\n` + out.errors.filter(e => e.severity === 'error').join('\n'));
     process.exit(1);
   }
   const c = out.contracts[file][name];

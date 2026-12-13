@@ -1,15 +1,15 @@
-# Web3资产业务中台 构建脚本（GNU Make / Windows Git Bash 均可使用）
+# Web3 Asset Business Middleware Platform build script (works with GNU Make / Windows Git Bash)
 BINARY   := asset-platform
 BUILD    := build
 GO       := go
 
 .PHONY: build run vet tidy test test-unit test-int clean
 
-# 编译服务端二进制
+# Build the server binary
 build:
 	$(GO) build -o $(BUILD)/$(BINARY)$(shell go env GOEXE) ./cmd/server
 
-# 本地运行（默认 mock 链，config.yaml 可切换 eth/Sepolia）
+# Run locally (mock chain by default; config.yaml can switch to eth/Sepolia)
 run:
 	$(GO) run ./cmd/server
 
@@ -19,14 +19,14 @@ tidy:
 vet:
 	$(GO) vet ./...
 
-# 全量测试 = 静态检查 + 纯逻辑单测 + 集成测试
+# Full test = static checks + pure-logic unit tests + integration tests
 test: vet test-unit test-int
 
-# 纯逻辑单测（无需数据库）
+# Pure-logic unit tests (no database required)
 test-unit:
 	$(GO) test ./internal/chain/ ./internal/model/ ./internal/pkg/u/ ./internal/service/ -count=1
 
-# 集成测试（自动启动嵌入式 PostgreSQL，覆盖文档六大测试要点；无需本机安装PG）
+# Integration tests (auto-starts embedded PostgreSQL, covering the six major testing key points in the docs; no local PG installation needed)
 test-int:
 	$(GO) test ./internal/inttest/ -v -count=1 -timeout 9m
 

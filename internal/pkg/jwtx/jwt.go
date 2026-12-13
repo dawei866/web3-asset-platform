@@ -6,7 +6,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// Claims JWT 载荷：后台用户身份与角色
+// Claims is the JWT payload: identity and role of the admin user.
 type Claims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
@@ -14,13 +14,13 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-// Secret 签名密钥（由 main 注入）
+// Secret is the signing key (injected by main).
 var Secret []byte
 
-// ExpireHours 有效期（小时）
+// ExpireHours is the token validity period in hours.
 var ExpireHours int = 12
 
-// GenerateToken 签发 JWT
+// GenerateToken issues a JWT.
 func GenerateToken(userID int64, username, roleCode string) (string, error) {
 	claims := Claims{
 		UserID:   userID,
@@ -36,7 +36,7 @@ func GenerateToken(userID int64, username, roleCode string) (string, error) {
 	return token.SignedString(Secret)
 }
 
-// ParseToken 校验并解析 JWT
+// ParseToken validates and parses a JWT.
 func ParseToken(tokenStr string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (interface{}, error) {
 		return Secret, nil

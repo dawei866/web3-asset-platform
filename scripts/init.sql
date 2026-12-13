@@ -1,10 +1,10 @@
 -- =============================================================
--- Web3资产业务中台 数据库初始化脚本（幂等，可重复执行）
--- 与《接口与表设计》文档保持一致：PostgreSQL
--- 金额字段统一 NUMERIC(65,18)，资金流水禁止 UPDATE/DELETE
+-- Web3 Asset Business Middleware Platform database initialization script (idempotent, re-runnable)
+-- Consistent with the API & Schema Design document: PostgreSQL
+-- Amount fields uniformly use NUMERIC(65,18); UPDATE/DELETE of fund flows is forbidden
 -- =============================================================
 
--- 1. 权限&角色模块
+-- 1. Permission & role module
 CREATE TABLE IF NOT EXISTS t_sys_role (
     id BIGSERIAL PRIMARY KEY,
     role_code VARCHAR(64) NOT NULL UNIQUE,
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS t_address_blacklist (
     UNIQUE(chain_id, address)
 );
 
--- 2. 链底层同步相关表（索引器核心）
+-- 2. Chain-level sync tables (indexer core)
 CREATE TABLE IF NOT EXISTS t_chain_sync_point (
     id BIGSERIAL PRIMARY KEY,
     chain_id INT NOT NULL,
@@ -68,7 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_chain_event_block ON t_chain_event_raw(chain_id,b
 CREATE TABLE IF NOT EXISTS t_chain_broadcast_tx (
     id BIGSERIAL PRIMARY KEY,
     biz_type VARCHAR(32) NOT NULL, -- CEX_WITHDRAW,RWA_MINT,RWA_BURN,STABLE_TRANSFER
-    biz_id BIGINT NOT NULL,        -- 关联业务单据id
+    biz_id BIGINT NOT NULL,        -- Related business document id
     chain_id INT NOT NULL,
     from_address VARCHAR(42) NOT NULL,
     to_address VARCHAR(42) NOT NULL,
@@ -85,11 +85,11 @@ CREATE TABLE IF NOT EXISTS t_chain_broadcast_tx (
 CREATE INDEX IF NOT EXISTS idx_biz_ref ON t_chain_broadcast_tx(biz_type,biz_id);
 CREATE INDEX IF NOT EXISTS idx_txhash ON t_chain_broadcast_tx(tx_hash);
 
--- 3. 资金台账核心表（金融核心）
+-- 3. Fund ledger core tables (financial core)
 CREATE TABLE IF NOT EXISTS t_account (
     id BIGSERIAL PRIMARY KEY,
     account_type VARCHAR(32) NOT NULL, -- USER / PLATFORM_HOT / RWA_SPECIAL / STABLE_COIN_SPECIAL
-    external_user_id VARCHAR(64),      -- 用户侧id（演示模式下同时作为用户充值地址）
+    external_user_id VARCHAR(64),      -- User-side id (also serves as the user deposit address in demo mode)
     memo VARCHAR(256),
     create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS t_account_balance (
     UNIQUE(account_id, asset_symbol)
 );
 
--- 资金流水：只插入，禁止 update/delete（应用层保证 + 审计）
+-- Fund flows: insert-only, no update/delete (enforced by the application layer + audit)
 CREATE TABLE IF NOT EXISTS t_fund_flow (
     id BIGSERIAL PRIMARY KEY,
     flow_no VARCHAR(64) NOT NULL UNIQUE,
@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS t_account_snapshot (
     UNIQUE(snapshot_date,account_id,asset_symbol)
 );
 
--- 4. CEX充提业务单据
+-- 4. CEX deposit/withdrawal business documents
 CREATE TABLE IF NOT EXISTS t_recharge_order (
     id BIGSERIAL PRIMARY KEY,
     order_no VARCHAR(64) NOT NULL UNIQUE,
@@ -168,13 +168,13 @@ CREATE TABLE IF NOT EXISTS t_withdraw_order (
     order_status VARCHAR(32) NOT NULL, -- DRAFT /RISK_AUDIT /ACCOUNT_AUDIT /BROADCASTING /SUCCESS /FAILED /PENDING_TIMEOUT
     risk_audit_operator BIGINT,
     fund_audit_operator BIGINT,
-    chain_tx_id BIGINT,          -- 关联 t_chain_broadcast_tx.id
+    chain_tx_id BIGINT,          -- References t_chain_broadcast_tx.id
     fail_reason TEXT,
     create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 5. RWA模块单据
+-- 5. RWA module documents
 CREATE TABLE IF NOT EXISTS t_rwa_asset (
     id BIGSERIAL PRIMARY KEY,
     asset_no VARCHAR(64) NOT NULL UNIQUE,
@@ -209,19 +209,19 @@ CREATE TABLE IF NOT EXISTS t_rwa_redeem_apply (
     rwa_asset_id BIGINT NOT NULL,
     token_id NUMERIC(78) NOT NULL,
     receiver_address VARCHAR(42) NOT NULL,
-    redeem_amount NUMERIC(65,18) NOT NULL, -- 稳定币兑付金额
+    redeem_amount NUMERIC(65,18) NOT NULL, -- Stablecoin payout amount
     status VARCHAR(32) NOT NULL, -- WAIT_AUDIT /AUDIT_PASS /TRANSFER_SUCCESS /TRANSFER_FAIL
-    stable_settle_id BIGINT,     -- 关联稳定币结算单id
+    stable_settle_id BIGINT,     -- References the stablecoin settlement order id
     operator_audit BIGINT,
     create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 6. 稳定币结算单据
+-- 6. Stablecoin settlement documents
 CREATE TABLE IF NOT EXISTS t_stablecoin_settle_order (
     id BIGSERIAL PRIMARY KEY,
     settle_no VARCHAR(64) NOT NULL UNIQUE,
-    biz_type VARCHAR(32) NOT NULL, -- RWA_REDEEM、OTHER
+    biz_type VARCHAR(32) NOT NULL, -- RWA_REDEEM, OTHER
     biz_id BIGINT NOT NULL,
     chain_id INT NOT NULL,
     asset_symbol VARCHAR(32) NOT NULL,
@@ -234,7 +234,7 @@ CREATE TABLE IF NOT EXISTS t_stablecoin_settle_order (
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 7. 对账&工单系统
+-- 7. Reconciliation & work order system
 CREATE TABLE IF NOT EXISTS t_check_record (
     id BIGSERIAL PRIMARY KEY,
     check_no VARCHAR(64) NOT NULL UNIQUE,
@@ -249,7 +249,7 @@ CREATE TABLE IF NOT EXISTS t_check_record (
 CREATE TABLE IF NOT EXISTS t_work_order (
     id BIGSERIAL PRIMARY KEY,
     order_no VARCHAR(64) NOT NULL UNIQUE,
-    work_type VARCHAR(64) NOT NULL, -- FUND_DIFF、WITHDRAW_FAIL、BLOCK_ROLLBACK、RWA_REDEEM_FAIL
+    work_type VARCHAR(64) NOT NULL, -- FUND_DIFF, WITHDRAW_FAIL, BLOCK_ROLLBACK, RWA_REDEEM_FAIL
     biz_type VARCHAR(32),
     biz_id BIGINT,
     description TEXT NOT NULL,
@@ -266,7 +266,7 @@ CREATE INDEX IF NOT EXISTS idx_wo_status ON t_work_order(status);
 CREATE INDEX IF NOT EXISTS idx_withdraw_status ON t_withdraw_order(order_status);
 CREATE INDEX IF NOT EXISTS idx_recharge_status ON t_recharge_order(order_status);
 
--- 8. 系统动态配置（后台可配置热更新：确认阈值/风控限额等）
+-- 8. System dynamic configuration (hot-reloadable via the admin backend: confirmation thresholds, risk limits, etc.)
 CREATE TABLE IF NOT EXISTS t_sys_config (
     id BIGSERIAL PRIMARY KEY,
     config_key VARCHAR(64) NOT NULL UNIQUE,
@@ -275,16 +275,16 @@ CREATE TABLE IF NOT EXISTS t_sys_config (
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 历史库兼容升级（幂等）：黑名单表补充风险标签列
+-- Backward-compatible upgrade for existing databases (idempotent): add the risk tag column to the blacklist table
 ALTER TABLE t_address_blacklist ADD COLUMN IF NOT EXISTS risk_tag VARCHAR(32) NOT NULL DEFAULT 'BLACK';
 
 -- =============================================================
--- 金融级硬约束：资金流水只允许插入，DB层禁止 UPDATE / DELETE
--- （应用层只插 + 数据库触发器兜底，双保险满足审计要求）
+-- Financial-grade hard constraint: fund flows accept inserts only; UPDATE / DELETE is forbidden at the DB layer
+-- (Application-layer insert-only + database trigger fallback, double protection for audit requirements)
 -- =============================================================
 CREATE OR REPLACE FUNCTION forbid_fund_flow_change() RETURNS trigger AS $$
 BEGIN
-    RAISE EXCEPTION 't_fund_flow 只允许插入，禁止修改/删除历史流水 (flow_no=%)', OLD.flow_no;
+    RAISE EXCEPTION 't_fund_flow is insert-only: modification/deletion of historical flows is forbidden (flow_no=%)', OLD.flow_no;
 END;
 $$ LANGUAGE plpgsql;
 

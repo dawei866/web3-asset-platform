@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-// Sepolia 测试 USDC（最小自包含 ERC20，无第三方依赖，Remix 直接编译部署）
-// 部署时自动向部署者铸造 1,000,000 TestUSDC（6 位精度）
-// 用途：平台 operator 持币后用于提现/结算广播；用户端从 operator 转账模拟充值
+// Sepolia test USDC (minimal self-contained ERC20, no third-party dependencies, compiles and deploys directly in Remix)
+// Automatically mints 1,000,000 TestUSDC (6 decimals) to the deployer at deployment
+// Purpose: the platform operator holds the tokens for withdrawal/settlement broadcasts; users transfer from the operator to simulate deposits
 contract TestUSDC {
     string public name = "Test USDC";
     string public symbol = "USDC";
@@ -29,7 +29,7 @@ contract TestUSDC {
         emit Transfer(address(0), msg.sender, totalSupply);
     }
 
-    // 部署者可补充铸造
+    // The deployer can mint additional supply
     function mint(address to, uint256 amount) external onlyOwner {
         totalSupply += amount;
         balanceOf[to] += amount;

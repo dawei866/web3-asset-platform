@@ -1,4 +1,4 @@
-// Package api REST 接口层：参数校验、调用服务、统一返回
+// Package api REST API layer: parameter validation, service invocation, unified responses
 package api
 
 import (
@@ -20,7 +20,7 @@ import (
 	"web3-asset-platform/internal/service"
 )
 
-// API 处理器容器（依赖注入）
+// API holds handler dependencies (dependency injection)
 type API struct {
 	cfg      *config.Config
 	db       *gorm.DB
@@ -37,7 +37,7 @@ type API struct {
 	mock     chain.MockController
 }
 
-// New 构造
+// New constructs the API handler container
 func New(cfg *config.Config, db *gorm.DB, sys *sysconf.Store, auth *service.AuthService, risk *service.RiskService,
 	recharge *service.RechargeService, withdraw *service.WithdrawService, rwa *service.RwaService,
 	settle *service.StableSettleService, check *service.CheckService, wo *service.WorkOrderService,
@@ -52,7 +52,7 @@ func New(cfg *config.Config, db *gorm.DB, sys *sysconf.Store, auth *service.Auth
 		rwa: rwa, settle: settle, check: check, wo: wo, ledger: ledger, mock: mc}
 }
 
-// ---- 通用工具 ----
+// ---- Common helpers ----
 
 func failBiz(c *gin.Context, err error) {
 	var be *e.BizError
@@ -75,22 +75,22 @@ func pageParams(c *gin.Context) (int, int) {
 	return pageNum, pageSize
 }
 
-// pathID 解析 :id 路径参数
+// pathID parses the :id path parameter
 func pathID(c *gin.Context) (int64, bool) {
 	return pathIDNamed(c, "id")
 }
 
-// pathIDNamed 解析指定名称的路径参数（路由注册参数名非 :id 时使用，如 :account_id）
+// pathIDNamed parses a path parameter by name (used when the route parameter is not :id, e.g. :account_id)
 func pathIDNamed(c *gin.Context, name string) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param(name), 10, 64)
 	if err != nil || id <= 0 {
-		resp.Fail(c, e.CodeParamError, "路径参数 "+name+" 不合法")
+		resp.Fail(c, e.CodeParamError, "invalid path parameter "+name)
 		return 0, false
 	}
 	return id, true
 }
 
-// ---- 一、账号权限 ----
+// ---- 1. Accounts & permissions ----
 
 type loginReq struct {
 	Username string `json:"username" binding:"required"`
@@ -101,7 +101,7 @@ type loginReq struct {
 func (a *API) Login(c *gin.Context) {
 	var req loginReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	token, role, err := a.auth.Login(req.Username, req.Password)
@@ -115,7 +115,7 @@ func (a *API) Login(c *gin.Context) {
 type blacklistAddReq struct {
 	ChainID int64  `json:"chain_id"`
 	Address string `json:"address" binding:"required"`
-	RiskTag string `json:"risk_tag"` // BLACK(默认)/FREEZE/WATCH
+	RiskTag string `json:"risk_tag"` // BLACK (default)/FREEZE/WATCH
 	Remark  string `json:"remark"`
 }
 
@@ -123,7 +123,7 @@ type blacklistAddReq struct {
 func (a *API) BlacklistAdd(c *gin.Context) {
 	var req blacklistAddReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	uid, _ := middleware.CurrentUser(c)
@@ -149,7 +149,7 @@ func (a *API) BlacklistList(c *gin.Context) {
 	resp.OK(c, resp.PageData{Total: total, List: list})
 }
 
-// ---- 二、CEX充提 ----
+// ---- 2. CEX deposits & withdrawals ----
 
 type withdrawApplyReq struct {
 	AccountID     int64  `json:"account_id" binding:"required"`
@@ -163,12 +163,12 @@ type withdrawApplyReq struct {
 func (a *API) WithdrawApply(c *gin.Context) {
 	var req withdrawApplyReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	amount, err := decimal.NewFromString(req.Amount)
 	if err != nil {
-		resp.Fail(c, e.CodeParamError, "金额格式不合法")
+		resp.Fail(c, e.CodeParamError, "invalid amount format")
 		return
 	}
 	order, err := a.withdraw.Apply(req.AccountID, req.AssetSymbol, amount, req.TargetAddress)
@@ -217,7 +217,7 @@ func (a *API) WithdrawRiskAudit(c *gin.Context) {
 	}
 	var req auditReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	uid, _ := middleware.CurrentUser(c)
@@ -236,7 +236,7 @@ func (a *API) WithdrawFundAudit(c *gin.Context) {
 	}
 	var req auditReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	uid, _ := middleware.CurrentUser(c)
@@ -247,7 +247,7 @@ func (a *API) WithdrawFundAudit(c *gin.Context) {
 	resp.OK(c, gin.H{"id": id})
 }
 
-// WithdrawCancel POST /api/v1/withdraw/:id/cancel （超时单人工撤销：解冻+置失败）
+// WithdrawCancel POST /api/v1/withdraw/:id/cancel (manual cancellation for timed-out orders: unfreeze + mark failed)
 func (a *API) WithdrawCancel(c *gin.Context) {
 	id, ok := pathID(c)
 	if !ok {
@@ -261,7 +261,7 @@ func (a *API) WithdrawCancel(c *gin.Context) {
 	resp.OK(c, gin.H{"id": id})
 }
 
-// WithdrawRebroadcast POST /api/v1/withdraw/:id/rebroadcast （超时单人工重发）
+// WithdrawRebroadcast POST /api/v1/withdraw/:id/rebroadcast (manual rebroadcast for timed-out orders)
 func (a *API) WithdrawRebroadcast(c *gin.Context) {
 	id, ok := pathID(c)
 	if !ok {
@@ -299,7 +299,7 @@ func (a *API) RechargeGet(c *gin.Context) {
 	resp.OK(c, order)
 }
 
-// ---- 三、RWA资产 ----
+// ---- 3. RWA assets ----
 
 type rwaAssetCreateReq struct {
 	AssetKind     string `json:"asset_kind" binding:"required"`
@@ -314,19 +314,19 @@ type rwaAssetCreateReq struct {
 func (a *API) RwaAssetCreate(c *gin.Context) {
 	var req rwaAssetCreateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	valuation, err := decimal.NewFromString(req.Valuation)
 	if err != nil {
-		resp.Fail(c, e.CodeParamError, "估值格式不合法")
+		resp.Fail(c, e.CodeParamError, "invalid valuation format")
 		return
 	}
 	var expire *time.Time
 	if req.ExpireTime != "" {
 		t, perr := time.Parse(time.RFC3339, req.ExpireTime)
 		if perr != nil {
-			resp.Fail(c, e.CodeParamError, "到期时间格式应为 RFC3339")
+			resp.Fail(c, e.CodeParamError, "expire time must be in RFC3339 format")
 			return
 		}
 		expire = &t
@@ -378,7 +378,7 @@ type rwaIssueCreateReq struct {
 func (a *API) RwaIssueCreate(c *gin.Context) {
 	var req rwaIssueCreateReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	uid, _ := middleware.CurrentUser(c)
@@ -400,12 +400,12 @@ type redeemApplyReq struct {
 func (a *API) RwaRedeemApply(c *gin.Context) {
 	var req redeemApplyReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	tokenID, err := decimal.NewFromString(req.TokenID)
 	if err != nil {
-		resp.Fail(c, e.CodeParamError, "tokenId格式不合法")
+		resp.Fail(c, e.CodeParamError, "invalid tokenId format")
 		return
 	}
 	apply, err := a.rwa.ApplyRedeem(req.RwaAssetID, tokenID, req.ReceiverAddress)
@@ -427,7 +427,7 @@ func (a *API) RwaRedeemList(c *gin.Context) {
 	resp.OK(c, resp.PageData{Total: total, List: list})
 }
 
-// RwaRedeemAudit POST /api/v1/rwa/redeem/:id/audit （兑付审核：通过生成结算单）
+// RwaRedeemAudit POST /api/v1/rwa/redeem/:id/audit (redemption audit: approval generates a settlement order)
 func (a *API) RwaRedeemAudit(c *gin.Context) {
 	id, ok := pathID(c)
 	if !ok {
@@ -454,7 +454,7 @@ func (a *API) RwaIssueList(c *gin.Context) {
 	resp.OK(c, resp.PageData{Total: total, List: list})
 }
 
-// ---- 四、稳定币结算 ----
+// ---- 4. Stablecoin settlement ----
 
 // SettleList GET /api/v1/stable/settle/list
 func (a *API) SettleList(c *gin.Context) {
@@ -483,11 +483,11 @@ func (a *API) SettleAudit(c *gin.Context) {
 	resp.OK(c, gin.H{"id": id, "pass": req.Pass})
 }
 
-// ---- 五、台账&对账&工单 ----
+// ---- 5. Ledger, reconciliation & work orders ----
 
 // AccountBalance GET /api/v1/account/balance/:account_id
 func (a *API) AccountBalance(c *gin.Context) {
-	id, ok := pathIDNamed(c, "account_id") // 路由参数注册名为 :account_id，与默认 :id 不同
+	id, ok := pathIDNamed(c, "account_id") // route parameter registered as :account_id, differs from the default :id
 	if !ok {
 		return
 	}
@@ -499,7 +499,7 @@ func (a *API) AccountBalance(c *gin.Context) {
 	resp.OK(c, balances)
 }
 
-// AccountList GET /api/v1/account/list （台账复核辅助）
+// AccountList GET /api/v1/account/list (helper for ledger review)
 func (a *API) AccountList(c *gin.Context) {
 	pageNum, pageSize := pageParams(c)
 	q := a.db.Model(&model.Account{})
@@ -516,7 +516,7 @@ func (a *API) AccountList(c *gin.Context) {
 	resp.OK(c, resp.PageData{Total: total, List: list})
 }
 
-// FlowList GET /api/v1/flow/list （资金流水审计查询，只读）
+// FlowList GET /api/v1/flow/list (read-only audit query of fund flows)
 func (a *API) FlowList(c *gin.Context) {
 	pageNum, pageSize := pageParams(c)
 	accID, _ := strconv.ParseInt(c.Query("account_id"), 10, 64)
@@ -536,7 +536,7 @@ type checkManualReq struct {
 func (a *API) CheckManual(c *gin.Context) {
 	var req checkManualReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	record, err := a.check.Run(c.Request.Context(), req.CheckType)
@@ -583,7 +583,7 @@ func (a *API) WorkOrderHandle(c *gin.Context) {
 	}
 	var req workOrderHandleReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	uid, _ := middleware.CurrentUser(c)
@@ -594,7 +594,7 @@ func (a *API) WorkOrderHandle(c *gin.Context) {
 	case model.WorkOrderReview:
 		err = a.wo.SubmitReview(id, uid, req.Note)
 	default:
-		resp.Fail(c, e.CodeParamError, "status 仅支持 PROCESSING/REVIEW")
+		resp.Fail(c, e.CodeParamError, "status only supports PROCESSING/REVIEW")
 		return
 	}
 	if err != nil {
@@ -608,7 +608,7 @@ type workOrderReviewReq struct {
 	Note string `json:"note"`
 }
 
-// WorkOrderReview PUT /api/v1/workorder/:id/review （复核完结）
+// WorkOrderReview PUT /api/v1/workorder/:id/review (review and close out)
 func (a *API) WorkOrderReview(c *gin.Context) {
 	id, ok := pathID(c)
 	if !ok {
@@ -624,7 +624,7 @@ func (a *API) WorkOrderReview(c *gin.Context) {
 	resp.OK(c, gin.H{"id": id, "status": model.WorkOrderFinished})
 }
 
-// ---- 六、系统配置 ----
+// ---- 6. System configuration ----
 
 // SyncPointGet GET /api/v1/config/chain/sync-point
 func (a *API) SyncPointGet(c *gin.Context) {
@@ -641,11 +641,11 @@ type syncPointPutReq struct {
 	LastSyncedBlock  int64  `json:"last_synced_block"`
 }
 
-// SyncPointPut PUT /api/v1/config/chain/sync-point （运维接口：重置同步位点）
+// SyncPointPut PUT /api/v1/config/chain/sync-point (ops endpoint: reset the sync point)
 func (a *API) SyncPointPut(c *gin.Context) {
 	var req syncPointPutReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	if err := a.db.Model(&model.ChainSyncPoint{}).
@@ -657,7 +657,7 @@ func (a *API) SyncPointPut(c *gin.Context) {
 	resp.OK(c, gin.H{"contract_address": req.ContractAddress, "last_synced_block": req.LastSyncedBlock})
 }
 
-// ConfigList GET /api/v1/config/sys 系统动态配置列表（后台可配置热更新）
+// ConfigList GET /api/v1/config/sys dynamic system config list (hot-reloadable from the admin console)
 func (a *API) ConfigList(c *gin.Context) {
 	list, err := a.sys.All()
 	if err != nil {
@@ -673,19 +673,19 @@ type sysConfigPutReq struct {
 	Remark      string `json:"remark"`
 }
 
-// ConfigPut PUT /api/v1/config/sys 后台修改动态配置（确认阈值/风控限额/超时分钟，即时生效无需重启）
+// ConfigPut PUT /api/v1/config/sys update dynamic config from the admin console (confirm threshold/risk limits/pending timeout minutes; effective immediately, no restart)
 func (a *API) ConfigPut(c *gin.Context) {
 	var req sysConfigPutReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
-	// 键白名单：仅允许已声明的配置键
+	// Key whitelist: only declared config keys are allowed
 	switch req.ConfigKey {
 	case sysconf.KeyConfirmThreshold, sysconf.KeyFinalThreshold,
 		sysconf.KeyWithdrawSingleLimit, sysconf.KeyWithdrawDailyLimit, sysconf.KeyPendingTimeoutMinutes:
 	default:
-		resp.Fail(c, e.CodeParamError, "不支持的配置键: "+req.ConfigKey)
+		resp.Fail(c, e.CodeParamError, "unsupported config key: "+req.ConfigKey)
 		return
 	}
 	if err := a.sys.Set(req.ConfigKey, req.ConfigValue, req.Remark); err != nil {
@@ -695,27 +695,27 @@ func (a *API) ConfigPut(c *gin.Context) {
 	resp.OK(c, gin.H{"config_key": req.ConfigKey, "config_value": req.ConfigValue})
 }
 
-// ---- 演示辅助（仅 mock driver 生效，用于端到端演示异常场景） ----
+// ---- Demo helpers (only effective with the mock driver, for end-to-end demos of failure scenarios) ----
 
 type demoDepositReq struct {
 	From    string `json:"from" binding:"required"`
 	Amount  string `json:"amount" binding:"required"`
 }
 
-// DemoDeposit POST /api/v1/demo/deposit 模拟用户充值到热钱包
+// DemoDeposit POST /api/v1/demo/deposit simulate a user deposit into the hot wallet
 func (a *API) DemoDeposit(c *gin.Context) {
 	if a.mock == nil {
-		resp.Fail(c, e.CodeForbidden, "仅 mock 驱动支持演示接口")
+		resp.Fail(c, e.CodeForbidden, "demo endpoints are only supported by the mock driver")
 		return
 	}
 	var req demoDepositReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		resp.Fail(c, e.CodeParamError, "参数不完整")
+		resp.Fail(c, e.CodeParamError, "incomplete parameters")
 		return
 	}
 	amount, err := decimal.NewFromString(req.Amount)
 	if err != nil {
-		resp.Fail(c, e.CodeParamError, "金额格式不合法")
+		resp.Fail(c, e.CodeParamError, "invalid amount format")
 		return
 	}
 	raw := amount.Mul(decimal.New(1, a.cfg.Chain.TokenDecimals)).BigInt()
@@ -724,17 +724,17 @@ func (a *API) DemoDeposit(c *gin.Context) {
 		failBiz(c, err)
 		return
 	}
-	resp.OK(c, gin.H{"tx_hash": txHash, "amount": req.Amount, "note": "等待区块确认后自动入账"})
+	resp.OK(c, gin.H{"tx_hash": txHash, "amount": req.Amount, "note": "credited automatically after block confirmations"})
 }
 
 type demoReorgReq struct {
 	Depth int `json:"depth"`
 }
 
-// DemoReorg POST /api/v1/demo/reorg 模拟链分叉回滚
+// DemoReorg POST /api/v1/demo/reorg simulate a chain reorg rollback
 func (a *API) DemoReorg(c *gin.Context) {
 	if a.mock == nil {
-		resp.Fail(c, e.CodeForbidden, "仅 mock 驱动支持演示接口")
+		resp.Fail(c, e.CodeForbidden, "demo endpoints are only supported by the mock driver")
 		return
 	}
 	var req demoReorgReq
@@ -743,15 +743,15 @@ func (a *API) DemoReorg(c *gin.Context) {
 		req.Depth = 5
 	}
 	a.mock.RequestReorg(req.Depth)
-	resp.OK(c, gin.H{"reorg_depth": req.Depth, "note": "索引器下一轮将检测并冲红"})
+	resp.OK(c, gin.H{"reorg_depth": req.Depth, "note": "the indexer will detect it and create reversal entries in the next round"})
 }
 
-// DemoFailNext POST /api/v1/demo/fail-next-tx 使下一笔链上交易失败
+// DemoFailNext POST /api/v1/demo/fail-next-tx make the next on-chain transaction fail
 func (a *API) DemoFailNext(c *gin.Context) {
 	if a.mock == nil {
-		resp.Fail(c, e.CodeForbidden, "仅 mock 驱动支持演示接口")
+		resp.Fail(c, e.CodeForbidden, "demo endpoints are only supported by the mock driver")
 		return
 	}
 	a.mock.FailNextTx()
-	resp.OK(c, gin.H{"note": "下一笔广播交易将链上执行失败"})
+	resp.OK(c, gin.H{"note": "the next broadcast transaction will fail on-chain"})
 }

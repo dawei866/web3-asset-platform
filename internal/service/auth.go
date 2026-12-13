@@ -11,33 +11,33 @@ import (
 	"web3-asset-platform/internal/pkg/jwtx"
 )
 
-// AuthService 后台账号认证
+// AuthService provides admin account authentication.
 type AuthService struct {
 	db *gorm.DB
 }
 
-// NewAuthService 构造
+// NewAuthService constructs the service.
 func NewAuthService(db *gorm.DB) *AuthService { return &AuthService{db: db} }
 
-// Login 登录：校验账号密码，签发JWT
+// Login performs login: validates credentials and issues a JWT.
 func (s *AuthService) Login(username, password string) (token string, roleCode string, err error) {
 	var user model.SysUser
 	err = s.db.Where("username = ? AND is_deleted = false", username).First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", e.New(e.CodeUnauthorized, "账号或密码错误")
+		return "", "", e.New(e.CodeUnauthorized, "Invalid username or password")
 	}
 	if err != nil {
 		return "", "", err
 	}
 	if !user.Enable {
-		return "", "", e.New(e.CodeForbidden, "账号已禁用")
+		return "", "", e.New(e.CodeForbidden, "Account disabled")
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
-		return "", "", e.New(e.CodeUnauthorized, "账号或密码错误")
+		return "", "", e.New(e.CodeUnauthorized, "Invalid username or password")
 	}
 	token, err = jwtx.GenerateToken(user.ID, user.Username, user.RoleCode)
 	if err != nil {
-		return "", "", e.New(e.CodeInternal, "签发凭证失败")
+		return "", "", e.New(e.CodeInternal, "Failed to issue credentials")
 	}
 	return token, user.RoleCode, nil
 }

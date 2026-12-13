@@ -1,21 +1,24 @@
-# Web3资产业务中台｜技术架构补充文档
-> 文档用途：可直接用于Go代码开发、单元测试、接口联调
-> 前置依赖：BRD业务需求文档、4A架构设计文档
-> 本文包含：①数据库表完整字段设计 ②RESTful API接口设计文档（OpenAPI语义）
-> 约束：PostgreSQL，字段命名下划线，逻辑删除，资金字段使用`numeric(65,18)`，避免浮点数精度丢失；所有资金流水禁止UPDATE历史记录。
+# Web3 Asset Business Middleware Platform | Technical Architecture Supplement
+
+> Purpose: ready to use directly for Go development, unit testing, and API integration
+> Prerequisites: the BRD (business requirements document) and the 4A architecture design document
+> Contents: (1) complete field design of the database tables; (2) RESTful API design document (OpenAPI semantics)
+> Constraints: PostgreSQL, snake_case field naming, logical deletion, monetary fields use `numeric(65,18)` to avoid floating-point precision loss; UPDATE of historical fund flow records is forbidden.
 
 ---
 
-## 第一部分：数据库表结构设计
-> 说明：
-> 1. 金额全部使用`NUMERIC(65,18)`，区块链大数场景，杜绝float/double；
-> 2. `is_deleted boolean default false`逻辑删除，业务流水表不做逻辑删除；
-> 3. create_time、update_time 统一timestamp with time zone；
-> 4. tx_hash、log_index组合做唯一索引，用于事件幂等；
-> 5. 业务单据全部有状态枚举，数据库存字符串。
+## Part 1: Database Table Schema Design
 
-### 1.权限&角色模块
-#### t_sys_role 角色表
+> Notes:
+> 1. All amounts use `NUMERIC(65,18)` — a blockchain big-number scenario where float/double is strictly avoided;
+> 2. `is_deleted boolean default false` for logical deletion; business flow tables do not use logical deletion;
+> 3. create_time and update_time uniformly use timestamp with time zone;
+> 4. The combination of tx_hash and log_index forms a unique index for event idempotency;
+> 5. All business documents carry status enums, stored as strings in the database.
+
+### 1. Permission & Role Module
+
+#### t_sys_role (Role Table)
 ```sql
 CREATE TABLE t_sys_role (
     id BIGSERIAL PRIMARY KEY,
@@ -28,7 +31,7 @@ CREATE TABLE t_sys_role (
 );
 ```
 
-#### t_sys_user 后台用户
+#### t_sys_user (Admin Users)
 ```sql
 CREATE TABLE t_sys_user (
     id BIGSERIAL PRIMARY KEY,
@@ -43,7 +46,7 @@ CREATE TABLE t_sys_user (
 );
 ```
 
-#### t_address_blacklist 地址黑名单
+#### t_address_blacklist (Address Blacklist)
 ```sql
 CREATE TABLE t_address_blacklist (
     id BIGSERIAL PRIMARY KEY,
@@ -58,8 +61,9 @@ CREATE TABLE t_address_blacklist (
 
 ---
 
-### 2.链底层同步相关表（索引器核心）
-#### t_chain_sync_point 区块同步位点，断点续跑
+### 2. Chain-Level Sync Tables (Indexer Core)
+
+#### t_chain_sync_point (Block Sync Position, Checkpoint Resume)
 ```sql
 CREATE TABLE t_chain_sync_point (
     id BIGSERIAL PRIMARY KEY,
@@ -72,7 +76,7 @@ CREATE TABLE t_chain_sync_point (
 );
 ```
 
-#### t_chain_event_raw 链原始事件日志（幂等去重）
+#### t_chain_event_raw (Raw On-Chain Event Log, Idempotent Dedup)
 ```sql
 CREATE TABLE t_chain_event_raw (
     id BIGSERIAL PRIMARY KEY,
@@ -91,12 +95,12 @@ CREATE TABLE t_chain_event_raw (
 CREATE INDEX idx_chain_event_block ON t_chain_event_raw(chain_id,block_number);
 ```
 
-#### t_chain_broadcast_tx 链广播交易状态机
+#### t_chain_broadcast_tx (Broadcast Transaction State Machine)
 ```sql
 CREATE TABLE t_chain_broadcast_tx (
     id BIGSERIAL PRIMARY KEY,
     biz_type VARCHAR(32) NOT NULL, -- CEX_WITHDRAW,RWA_MINT,RWA_BURN,STABLE_TRANSFER
-    biz_id BIGINT NOT NULL, --关联业务单据id
+    biz_id BIGINT NOT NULL, -- related business document id
     chain_id INT NOT NULL,
     from_address VARCHAR(42) NOT NULL,
     to_address VARCHAR(42) NOT NULL,
@@ -116,20 +120,21 @@ CREATE INDEX idx_txhash ON t_chain_broadcast_tx(tx_hash);
 
 ---
 
-###3.资金台账核心表（金融核心）
-#### t_account 用户&专户账户
+### 3. Fund Ledger Core Tables (Financial Core)
+
+#### t_account (User & Dedicated Accounts)
 ```sql
 CREATE TABLE t_account (
     id BIGSERIAL PRIMARY KEY,
     account_type VARCHAR(32) NOT NULL, --USER /PLATFORM_HOT /RWA_SPECIAL /STABLE_COIN_SPECIAL
-    external_user_id VARCHAR(64), --用户侧id，专户可为null
+    external_user_id VARCHAR(64), -- user-side id; null allowed for dedicated accounts
     memo VARCHAR(256),
     create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
 
-#### t_account_balance 账户资产余额
+#### t_account_balance (Account Asset Balance)
 ```sql
 CREATE TABLE t_account_balance (
     id BIGSERIAL PRIMARY KEY,
@@ -144,7 +149,7 @@ CREATE TABLE t_account_balance (
 );
 ```
 
-#### t_fund_flow 资金流水，只插入，禁止update/delete
+#### t_fund_flow (Fund Flow, Insert-Only, No update/delete)
 ```sql
 CREATE TABLE t_fund_flow (
     id BIGSERIAL PRIMARY KEY,
@@ -165,7 +170,7 @@ CREATE INDEX idx_flow_biz ON t_fund_flow(biz_type,biz_id);
 CREATE INDEX idx_flow_account ON t_fund_flow(account_id,asset_symbol);
 ```
 
-#### t_account_snapshot 每日余额快照，对账使用
+#### t_account_snapshot (Daily Balance Snapshot, Used for Reconciliation)
 ```sql
 CREATE TABLE t_account_snapshot (
     id BIGSERIAL PRIMARY KEY,
@@ -181,8 +186,9 @@ CREATE TABLE t_account_snapshot (
 
 ---
 
-###4. CEX充提业务单据
-#### t_recharge_order 用户充值订单
+### 4. CEX Deposit/Withdrawal Business Documents
+
+#### t_recharge_order (User Deposit Order)
 ```sql
 CREATE TABLE t_recharge_order (
     id BIGSERIAL PRIMARY KEY,
@@ -204,7 +210,7 @@ CREATE TABLE t_recharge_order (
 );
 ```
 
-#### t_withdraw_order 用户提现申请单
+#### t_withdraw_order (User Withdrawal Application)
 ```sql
 CREATE TABLE t_withdraw_order (
     id BIGSERIAL PRIMARY KEY,
@@ -217,7 +223,7 @@ CREATE TABLE t_withdraw_order (
     order_status VARCHAR(32) NOT NULL, --DRAFT /RISK_AUDIT /ACCOUNT_AUDIT /BROADCASTING /SUCCESS /FAILED /PENDING_TIMEOUT
     risk_audit_operator BIGINT,
     fund_audit_operator BIGINT,
-    chain_tx_id BIGINT, --关联t_chain_broadcast_tx.id
+    chain_tx_id BIGINT, -- references t_chain_broadcast_tx.id
     fail_reason TEXT,
     create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -226,8 +232,9 @@ CREATE TABLE t_withdraw_order (
 
 ---
 
-###5.RWA模块单据
-#### t_rwa_asset RWA资产登记单
+### 5. RWA Module Documents
+
+#### t_rwa_asset (RWA Asset Registration Order)
 ```sql
 CREATE TABLE t_rwa_asset (
     id BIGSERIAL PRIMARY KEY,
@@ -245,7 +252,7 @@ CREATE TABLE t_rwa_asset (
 );
 ```
 
-#### t_rwa_token_issue RWA凭证发行单
+#### t_rwa_token_issue (RWA Certificate Issuance Order)
 ```sql
 CREATE TABLE t_rwa_token_issue (
     id BIGSERIAL PRIMARY KEY,
@@ -261,7 +268,7 @@ CREATE TABLE t_rwa_token_issue (
 );
 ```
 
-#### t_rwa_redeem_apply RWA赎回兑付申请
+#### t_rwa_redeem_apply (RWA Redemption/Payout Application)
 ```sql
 CREATE TABLE t_rwa_redeem_apply (
     id BIGSERIAL PRIMARY KEY,
@@ -269,9 +276,9 @@ CREATE TABLE t_rwa_redeem_apply (
     rwa_asset_id BIGINT NOT NULL,
     token_id NUMERIC(78) NOT NULL,
     receiver_address VARCHAR(42) NOT NULL,
-    redeem_amount NUMERIC(65,18) NOT NULL, --稳定币兑付金额
+    redeem_amount NUMERIC(65,18) NOT NULL, -- stablecoin payout amount
     status VARCHAR(32) NOT NULL, --WAIT_AUDIT /AUDIT_PASS /TRANSFER_SUCCESS /TRANSFER_FAIL
-    stable_settle_id BIGINT, --关联稳定币结算单id
+    stable_settle_id BIGINT, -- references the stablecoin settlement order id
     operator_audit BIGINT,
     create_time TIMESTAMPTZ NOT NULL DEFAULT now(),
     update_time TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -280,13 +287,14 @@ CREATE TABLE t_rwa_redeem_apply (
 
 ---
 
-###6.稳定币结算单据
-#### t_stablecoin_settle_order 稳定币结算申请单
+### 6. Stablecoin Settlement Documents
+
+#### t_stablecoin_settle_order (Stablecoin Settlement Application)
 ```sql
 CREATE TABLE t_stablecoin_settle_order (
     id BIGSERIAL PRIMARY KEY,
     settle_no VARCHAR(64) NOT NULL UNIQUE,
-    biz_type VARCHAR(32) NOT NULL, --RWA_REDEEM、OTHER
+    biz_type VARCHAR(32) NOT NULL, --RWA_REDEEM, OTHER
     biz_id BIGINT NOT NULL,
     chain_id INT NOT NULL,
     asset_symbol VARCHAR(32) NOT NULL,
@@ -302,8 +310,9 @@ CREATE TABLE t_stablecoin_settle_order (
 
 ---
 
-###7.对账&工单系统
-#### t_check_record 对账执行记录
+### 7. Reconciliation & Work Order System
+
+#### t_check_record (Reconciliation Execution Record)
 ```sql
 CREATE TABLE t_check_record (
     id BIGSERIAL PRIMARY KEY,
@@ -317,12 +326,12 @@ CREATE TABLE t_check_record (
 );
 ```
 
-#### t_work_order 统一工单表
+#### t_work_order (Unified Work Order Table)
 ```sql
 CREATE TABLE t_work_order (
     id BIGSERIAL PRIMARY KEY,
     order_no VARCHAR(64) NOT NULL UNIQUE,
-    work_type VARCHAR(64) NOT NULL, --FUND_DIFF、WITHDRAW_FAIL、BLOCK_ROLLBACK、RWA_REDEEM_FAIL
+    work_type VARCHAR(64) NOT NULL, --FUND_DIFF, WITHDRAW_FAIL, BLOCK_ROLLBACK, RWA_REDEEM_FAIL
     biz_type VARCHAR(32),
     biz_id BIGINT,
     description TEXT NOT NULL,
@@ -338,11 +347,12 @@ CREATE TABLE t_work_order (
 
 ---
 
-##第二部分：接口设计文档（REST API）
-> 基础约定：
+## Part 2: API Design Document (REST API)
+
+> Base conventions:
 > - BasePath: `/api/v1`
-> - 认证：Header `Authorization: Bearer {jwt}`
-> - 统一返回体
+> - Authentication: header `Authorization: Bearer {jwt}`
+> - Unified response body
 ```json
 {
   "code":int,
@@ -350,20 +360,22 @@ CREATE TABLE t_work_order (
   "data":object|null
 }
 ```
-> - 分页入参：`page_num int,page_size int`；返回`total int,list []`
+> - Pagination input: `page_num int, page_size int`; response returns `total int, list []`
 
-### 一、账号权限相关
-1. POST `/api/v1/login` 后台登录
+### 1. Account & Permission
+
+1. POST `/api/v1/login` admin login
 ```
 req:{"username":"","password":""}
 resp:{"token":"","role_code":""}
 ```
 
-2. GET `/api/v1/sys/blacklist/list` 查询黑名单
-3. POST `/api/v1/sys/blacklist/add` 添加黑名单地址
+2. GET `/api/v1/sys/blacklist/list` query the blacklist
+3. POST `/api/v1/sys/blacklist/add` add a blacklisted address
 
-###二、CEX充提接口
-1.POST `/api/v1/withdraw/apply` 创建提现申请
+### 2. CEX Deposit/Withdrawal APIs
+
+1. POST `/api/v1/withdraw/apply` create a withdrawal application
 ```
 req:{
   "account_id":1,
@@ -375,33 +387,34 @@ req:{
 resp:{"order_no":"WO2026xxxx"}
 ```
 
-2.GET `/api/v1/withdraw/list` 提现单列表（分页）
-3.GET `/api/v1/withdraw/{id}` 提现单详情
+2. GET `/api/v1/withdraw/list` withdrawal order list (paginated)
+3. GET `/api/v1/withdraw/{id}` withdrawal order detail
 
-4.GET `/api/v1/recharge/list`充值订单列表
+4. GET `/api/v1/recharge/list` deposit order list
 
-5.POST `/api/v1/audit/withdraw/{id}/risk`风控审核提现
+5. POST `/api/v1/audit/withdraw/{id}/risk` risk review of withdrawal
 ```
 req:{ "pass":true,"remark":"" }
 ```
-6.POST `/api/v1/audit/withdraw/{id}/fund`会计复核提现
+6. POST `/api/v1/audit/withdraw/{id}/fund` accountant re-check of withdrawal
 
-###三、RWA资产接口
-1.POST `/api/v1/rwa/asset/create` 创建RWA资产登记
+### 3. RWA Asset APIs
+
+1. POST `/api/v1/rwa/asset/create` create an RWA asset registration
 ```
 req:{
   "asset_kind":"BOND",
-  "asset_name":"国债模拟资产A",
+  "asset_name":"Government Bond Mock Asset A",
   "valuation":"50000",
   "expire_time":"2028‑10‑01T00:00:00Z",
   "legal_file_hash":"0x..."
 }
 resp:{"asset_no":"RWA2026xxx"}
 ```
-2.GET `/api/v1/rwa/asset/list`资产列表
-3.POST `/api/v1/rwa/asset/{id}/audit`风控审核资产登记
+2. GET `/api/v1/rwa/asset/list` asset list
+3. POST `/api/v1/rwa/asset/{id}/audit` risk review of asset registration
 
-4.POST `/api/v1/rwa/issue/create`发起RWA凭证mint发行
+4. POST `/api/v1/rwa/issue/create` initiate RWA certificate mint issuance
 ```
 req:{
   "rwa_asset_id":1,
@@ -410,7 +423,7 @@ req:{
 }
 ```
 
-5.POST `/api/v1/rwa/redeem/apply`赎回兑付申请
+5. POST `/api/v1/rwa/redeem/apply` redemption/payout application
 ```
 req:{
   "rwa_asset_id":1,
@@ -418,45 +431,49 @@ req:{
   "receiver_address":"0x..."
 }
 ```
-6.GET `/api/v1/rwa/redeem/list`兑付申请列表
+6. GET `/api/v1/rwa/redeem/list` redemption application list
 
-###四、稳定币结算接口
-1.GET `/api/v1/stable/settle/list`结算单列表
-2.POST `/api/v1/audit/stable/{id}`结算单审批
+### 4. Stablecoin Settlement APIs
 
-###五、台账&对账&工单接口
-1.GET `/api/v1/account/balance/{account_id}` 查询账户余额
-2.POST `/api/v1/check/manual`手动触发一次对账
+1. GET `/api/v1/stable/settle/list` settlement order list
+2. POST `/api/v1/audit/stable/{id}` settlement order approval
+
+### 5. Ledger, Reconciliation & Work Order APIs
+
+1. GET `/api/v1/account/balance/{account_id}` query account balance
+2. POST `/api/v1/check/manual` manually trigger one reconciliation
 ```
 req:{"check_type":"STABLE_SPECIAL"}
 resp:{"check_no":"CHK2026xxx","check_result":"EQUAL"}
 ```
-3.GET `/api/v1/check/list`对账记录列表
+3. GET `/api/v1/check/list` reconciliation record list
 
-4.GET `/api/v1/workorder/list`工单分页查询
-5.PUT `/api/v1/workorder/{id}/handle`工单处理
+4. GET `/api/v1/workorder/list` work order paginated query
+5. PUT `/api/v1/workorder/{id}/handle` handle a work order
 ```
 req:{"status":"PROCESSING","note":"xxx"}
 ```
-6.PUT `/api/v1/workorder/{id}/review`工单复核完成
+6. PUT `/api/v1/workorder/{id}/review` complete the work order review
 
-###六、系统配置接口
-1.GET `/api/v1/config/chain/sync-point`查看区块同步位点
-2.PUT `/api/v1/config/chain/sync-point`重置同步位点（运维接口）
+### 6. System Configuration APIs
 
----
-
-##第三部分：测试要点（给测试人员）
-1. **链回滚场景测试**：构造回滚，校验生成冲红流水、生成工单，余额回退
-2. **事件幂等测试**：重复推送同一个tx_hash+log_index，不能重复记账
-3. **提现并发测试**：同一账户并发多笔提现，校验冻结机制，不会超提
-4. **对账异常用例**：构造链‑台账不一致，校验自动生成工单，**禁止自动调账**
-5. **资金流水校验**：所有资金操作，t_fund_flow必须插入记录，历史记录不可修改
-6. **交易pending超时**：长时间不上链，单据状态变更，告警，余额解冻逻辑
+1. GET `/api/v1/config/chain/sync-point` view the block sync position
+2. PUT `/api/v1/config/chain/sync-point` reset the sync position (ops endpoint)
 
 ---
 
-如果你需要，下一步可以输出：
-选项A：Go项目目录工程结构（直接建项目）
-选项B：简历项目描述文本（适配求职）
-选项C：把以上表、接口导出完整OpenAPI3 yaml文件内容。
+## Part 3: Testing Key Points (for QA Engineers)
+
+1. **Chain rollback scenario test**: simulate a rollback and verify that reversal flows are generated, work orders are created, and balances are rolled back
+2. **Event idempotency test**: re-push the same tx_hash+log_index; duplicate bookkeeping must not occur
+3. **Withdrawal concurrency test**: multiple concurrent withdrawals from the same account; verify the freeze mechanism and that overdraft never happens
+4. **Reconciliation anomaly case**: create a chain-vs-ledger inconsistency; verify a work order is generated automatically, and **automatic account adjustment is forbidden**
+5. **Fund flow validation**: every fund operation must insert a record into t_fund_flow; historical records are immutable
+6. **Transaction pending timeout**: when a transaction stays unmined for a long time — document status change, alerting, and balance unfreeze logic
+
+---
+
+If needed, the next step can produce:
+Option A: the Go project directory structure (to scaffold the project directly)
+Option B: resume project description text (tailored for job hunting)
+Option C: export the tables and APIs above as a complete OpenAPI 3 YAML file.

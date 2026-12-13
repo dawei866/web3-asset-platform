@@ -1,4 +1,4 @@
-// 一次性运维工具：reset 清空业务数据（保留用户/角色/配置，seed 将自动重建）| map 更新演示用户链上地址映射
+// One-off ops tool: reset clears business data (keeps users/roles/config; seed rebuilds automatically) | map updates the demo user's on-chain address mapping
 package main
 
 import (
@@ -14,7 +14,7 @@ import (
 func main() {
 	db, err := gorm.Open(postgres.Open("host=127.0.0.1 user=postgres password=postgres dbname=web3app port=54329 sslmode=disable"), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
-		log.Fatalf("连接失败: %v", err)
+		log.Fatalf("failed to connect: %v", err)
 	}
 	cmd := "map"
 	if len(os.Args) > 1 {
@@ -27,16 +27,16 @@ func main() {
 			t_stablecoin_settle_order,t_check_record,t_work_order,t_chain_broadcast_tx,
 			t_account_snapshot,t_address_blacklist`
 		if err := db.Exec("TRUNCATE " + tables + " RESTART IDENTITY CASCADE").Error; err != nil {
-			log.Fatalf("清库失败: %v", err)
+			log.Fatalf("failed to truncate tables: %v", err)
 		}
-		fmt.Println("业务数据已清空（用户/角色/配置保留，服务启动后 seed 自动重建）")
+		fmt.Println("business data cleared (users/roles/config kept; seed rebuilds automatically on server startup)")
 	case "map":
-		res := db.Exec(`UPDATE t_account SET external_user_id = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8', memo = '演示用户1(本地链账户#1)' WHERE external_user_id = '0xa111111111111111111111111111111111111111'`)
+		res := db.Exec(`UPDATE t_account SET external_user_id = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8', memo = 'Demo User 1 (local chain account #1)' WHERE external_user_id = '0xa111111111111111111111111111111111111111'`)
 		if res.Error != nil {
-			log.Fatalf("更新失败: %v", res.Error)
+			log.Fatalf("update failed: %v", res.Error)
 		}
-		fmt.Printf("账户映射更新完成 rows=%d\n", res.RowsAffected)
+		fmt.Printf("account mapping updated rows=%d\n", res.RowsAffected)
 	default:
-		fmt.Println("用法: mapuser reset | mapuser map")
+		fmt.Println("usage: mapuser reset | mapuser map")
 	}
 }

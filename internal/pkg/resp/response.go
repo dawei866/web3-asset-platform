@@ -8,20 +8,20 @@ import (
 	"web3-asset-platform/internal/pkg/e"
 )
 
-// Body 统一返回体 {"code":int,"msg":"string","data":object|null}
+// Body is the unified response envelope {"code":int,"msg":"string","data":object|null}.
 type Body struct {
 	Code int         `json:"code"`
 	Msg  string      `json:"msg"`
 	Data interface{} `json:"data"`
 }
 
-// PageData 分页返回 {"total":int,"list":[]}
+// PageData is a paginated response {"total":int,"list":[]}.
 type PageData struct {
 	Total int64       `json:"total"`
 	List  interface{} `json:"list"`
 }
 
-// OK 成功返回
+// OK returns a success response.
 func OK(c *gin.Context, data interface{}) {
 	if data == nil {
 		data = nil
@@ -29,7 +29,7 @@ func OK(c *gin.Context, data interface{}) {
 	c.JSON(http.StatusOK, Body{Code: e.CodeOK, Msg: "success", Data: data})
 }
 
-// Fail 业务失败返回（http 200，业务码区分）
+// Fail returns a business failure response (HTTP 200, distinguished by business code).
 func Fail(c *gin.Context, code int, msg string) {
 	if msg == "" {
 		msg = e.Msg(code)
@@ -37,7 +37,7 @@ func Fail(c *gin.Context, code int, msg string) {
 	c.JSON(http.StatusOK, Body{Code: code, Msg: msg, Data: nil})
 }
 
-// Abort 终止请求并返回（用于中间件）
+// Abort terminates the request and returns a response (used by middleware).
 func Abort(c *gin.Context, httpStatus, code int, msg string) {
 	c.AbortWithStatusJSON(httpStatus, Body{Code: code, Msg: msg, Data: nil})
 }

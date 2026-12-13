@@ -15,57 +15,57 @@ import (
 	"web3-asset-platform/internal/pkg/u"
 )
 
-// WithdrawService CEX提现业务（主动提现：审批流 → 广播上链 → 结果追踪）
+// WithdrawService handles CEX withdrawal business (active withdrawals: approval flow → broadcast on-chain → result tracking)
 type WithdrawService struct {
-	db        *gorm.DB
-	ledger    *LedgerService
-	risk      *RiskService
-	wo        *WorkOrderService
-	gw        *gateway.Gateway
-	chainID   int64
-	decimals  int32
+	db       *gorm.DB
+	ledger   *LedgerService
+	risk     *RiskService
+	wo       *WorkOrderService
+	gw       *gateway.Gateway
+	chainID  int64
+	decimals int32
 }
 
-// NewWithdrawService 构造
+// NewWithdrawService constructs the service.
 func NewWithdrawService(db *gorm.DB, ledger *LedgerService, risk *RiskService, wo *WorkOrderService,
 	gw *gateway.Gateway, chainID int64, decimals int32) *WithdrawService {
 	return &WithdrawService{db: db, ledger: ledger, risk: risk, wo: wo, gw: gw, chainID: chainID, decimals: decimals}
 }
 
-// ToRawAmount 业务金额(小数) → 链上最小单位整数
+// ToRawAmount converts a business amount (decimal) to the integer smallest on-chain unit
 func (s *WithdrawService) ToRawAmount(amount decimal.Decimal) *big.Int {
 	mul := decimal.New(1, s.decimals)
 	return amount.Mul(mul).BigInt()
 }
 
-// Apply 创建提现申请：校验余额/黑名单/限额 → 冻结预扣 → 生成单据
+// Apply creates a withdrawal request: validates balance/blacklist/limits → freezes funds upfront → creates the document
 func (s *WithdrawService) Apply(accountID int64, assetSymbol string, amount decimal.Decimal, targetAddress string) (*model.WithdrawOrder, error) {
 	if !u.ValidAddress(targetAddress) {
-		return nil, e.New(e.CodeParamError, "提现目标地址格式不合法")
+		return nil, e.New(e.CodeParamError, "Invalid withdrawal target address format")
 	}
 	if assetSymbol != model.AssetUSDC {
-		return nil, e.New(e.CodeParamError, "仅支持 USDC 提现（当前版本）")
+		return nil, e.New(e.CodeParamError, "Only USDC withdrawals are supported (current version)")
 	}
-	// 风控：目标地址风险标签检查（BLACK硬拦截；FREEZE/WATCH预警并强制人工审核）
+	// risk control: target address risk-tag check (BLACK hard-blocks; FREEZE/WATCH alert and force manual review)
 	tag, hit := s.risk.CheckAddress(s.chainID, targetAddress)
 	if hit && tag == model.RiskTagBlack {
-		return nil, e.New(e.CodeRiskRejected, "提现目标地址在黑名单中，已拦截")
+		return nil, e.New(e.CodeRiskRejected, "Withdrawal target address is blacklisted, blocked")
 	}
-	// 限额风控：超过阈值需人工审核
+	// limit risk control: amounts above the threshold require manual review
 	needManual, reason, err := s.risk.WithdrawLimitCheck(accountID, assetSymbol, amount)
 	if err != nil {
 		return nil, err
 	}
-	// 风险标签预警（FREEZE冻结预警/WATCH观察预警）：生成风控工单并强制人工审核
+	// risk-tag alerts (FREEZE freeze alert / WATCH observation alert): create a risk work order and force manual review
 	if hit {
 		_, _ = s.wo.Create(0, CreateParam{
 			WorkType:    model.WorkTypeRiskAlert,
 			BizType:     "WITHDRAW_ORDER",
 			BizID:       0,
-			Description: fmt.Sprintf("提现风险预警: 目标地址 %s 命中[%s]标签，已强制转人工风控审核 target=%s", targetAddress, tag, targetAddress),
+			Description: fmt.Sprintf("Withdrawal risk alert: target address %s hit tag [%s], forced to manual risk review target=%s", targetAddress, tag, targetAddress),
 		})
 		needManual = true
-		reason = "目标地址命中风险标签[" + tag + "]，强制人工审核"
+		reason = "target address hit risk tag [" + tag + "], forced manual review"
 	}
 
 	var order model.WithdrawOrder
@@ -82,10 +82,10 @@ func (s *WithdrawService) Apply(accountID int64, assetSymbol string, amount deci
 		if err := tx.Create(&order).Error; err != nil {
 			return err
 		}
-		// 资金锁：行锁余额并冻结预扣（防止并发超提）
-		remark := "提现预扣冻结"
+		// fund lock: row-lock the balance and freeze upfront (prevents concurrent over-withdrawal)
+		remark := "withdrawal upfront freeze"
 		if needManual {
-			remark = "提现预扣冻结(" + reason + ")"
+			remark = "withdrawal upfront freeze (" + reason + ")"
 		}
 		if err := s.ledger.Freeze(tx, FlowParam{
 			AccountID:   accountID,
@@ -98,7 +98,7 @@ func (s *WithdrawService) Apply(accountID int64, assetSymbol string, amount deci
 		}); err != nil {
 			return err
 		}
-		// 状态流转：小额自动过风控初审，大额转人工风控
+		// status transition: small amounts auto-pass risk review, large amounts go to manual risk control
 		next := model.WithdrawAccountAudit
 		if needManual {
 			next = model.WithdrawRiskAudit
@@ -116,7 +116,7 @@ func (s *WithdrawService) Apply(accountID int64, assetSymbol string, amount deci
 	return &order, nil
 }
 
-// RiskAudit 风控初审：RISK_AUDIT → ACCOUNT_AUDIT / FAILED
+// RiskAudit performs the risk-control first review: RISK_AUDIT → ACCOUNT_AUDIT / FAILED
 func (s *WithdrawService) RiskAudit(orderID, operatorID int64, pass bool, remark string) error {
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var order model.WithdrawOrder
@@ -124,7 +124,7 @@ func (s *WithdrawService) RiskAudit(orderID, operatorID int64, pass bool, remark
 			return err
 		}
 		if order.OrderStatus != model.WithdrawRiskAudit {
-			return e.New(e.CodeStatusInvalid, "提现单状态不在风控审核环节: "+order.OrderStatus)
+			return e.New(e.CodeStatusInvalid, "Withdrawal order is not in the risk-review stage: "+order.OrderStatus)
 		}
 		if pass {
 			return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
@@ -134,21 +134,21 @@ func (s *WithdrawService) RiskAudit(orderID, operatorID int64, pass bool, remark
 					"update_time":         gorm.Expr("now()"),
 				}).Error
 		}
-		// 拒绝：解冻 + 置失败
-		if err := s.unfreezeOrder(tx, &order, "风控拒绝: "+remark); err != nil {
+		// rejected: unfreeze + mark failed
+		if err := s.unfreezeOrder(tx, &order, "risk control rejected: "+remark); err != nil {
 			return err
 		}
 		return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
 			Updates(map[string]interface{}{
 				"order_status":        model.WithdrawFailed,
 				"risk_audit_operator": operatorID,
-				"fail_reason":         "风控拒绝: " + remark,
+				"fail_reason":         "risk control rejected: " + remark,
 				"update_time":         gorm.Expr("now()"),
 			}).Error
 	})
 }
 
-// FundAudit 会计复核：ACCOUNT_AUDIT → BROADCASTING（广播上链）
+// FundAudit performs the accountant review: ACCOUNT_AUDIT → BROADCASTING (broadcast on-chain)
 func (s *WithdrawService) FundAudit(orderID, operatorID int64, pass bool, remark string) error {
 	var order model.WithdrawOrder
 	err := s.db.Transaction(func(tx *gorm.DB) error {
@@ -156,21 +156,21 @@ func (s *WithdrawService) FundAudit(orderID, operatorID int64, pass bool, remark
 			return err
 		}
 		if order.OrderStatus != model.WithdrawAccountAudit {
-			return e.New(e.CodeStatusInvalid, "提现单状态不在会计复核环节: "+order.OrderStatus)
+			return e.New(e.CodeStatusInvalid, "Withdrawal order is not in the accountant-review stage: "+order.OrderStatus)
 		}
 		if !pass {
-			if err := s.unfreezeOrder(tx, &order, "会计复核拒绝: "+remark); err != nil {
+			if err := s.unfreezeOrder(tx, &order, "accountant review rejected: "+remark); err != nil {
 				return err
 			}
 			return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
 				Updates(map[string]interface{}{
 					"order_status":        model.WithdrawFailed,
 					"fund_audit_operator": operatorID,
-					"fail_reason":         "会计复核拒绝: " + remark,
+					"fail_reason":         "accountant review rejected: " + remark,
 					"update_time":         gorm.Expr("now()"),
 				}).Error
 		}
-		// 复核通过：先在事务内标记广播中
+		// review passed: mark broadcasting inside the transaction first
 		return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
 			Updates(map[string]interface{}{
 				"order_status":        model.WithdrawBroadcasting,
@@ -181,15 +181,16 @@ func (s *WithdrawService) FundAudit(orderID, operatorID int64, pass bool, remark
 	if err != nil {
 		return err
 	}
-	// 事务外广播上链（避免RPC在DB事务内）；失败由回调统一处理
+	// broadcast on-chain outside the transaction (avoid RPC inside a DB transaction); failures are handled by the callback
 	_, serr := s.gw.SubmitWithdraw(order.ID, order.TargetAddress, s.ToRawAmount(order.Amount))
 	return serr
 }
 
-// OnTxStatus 链交易状态回调（交易网关注册）
-//   CONFIRMED       → 扣减冻结余额，单据成功
-//   FAILED          → 自动解冻，单据失败，生成失败工单
-//   PENDING_TIMEOUT → 单据超时，资金保持冻结，生成工单人工决策
+// OnTxStatus is the chain transaction status callback (registered with the transaction gateway).
+//
+//	CONFIRMED       → debit the frozen balance, mark the order successful
+//	FAILED          → unfreeze automatically, mark the order failed, create a failure work order
+//	PENDING_TIMEOUT → order timed out, funds stay frozen, create a work order for manual decision
 func (s *WithdrawService) OnTxStatus(orderID int64, status, errMsg string) {
 	switch status {
 	case model.TxStatusConfirmed:
@@ -208,9 +209,9 @@ func (s *WithdrawService) onConfirmed(orderID int64) error {
 			return err
 		}
 		if order.OrderStatus != model.WithdrawBroadcasting {
-			return nil // 并发保护
+			return nil // concurrency guard
 		}
-		// 正式扣减：frozen -= amount 且 total -= amount
+		// official debit: frozen -= amount and total -= amount
 		if err := s.ledger.DebitFrozen(tx, FlowParam{
 			AccountID:   order.AccountID,
 			AssetSymbol: order.AssetSymbol,
@@ -218,7 +219,7 @@ func (s *WithdrawService) onConfirmed(orderID int64) error {
 			FlowType:    model.FlowTypeWithdraw,
 			BizType:     "WITHDRAW_ORDER",
 			BizID:       order.ID,
-			Remark:      "提现成功扣款 " + order.OrderNo,
+			Remark:      "withdrawal successful debit " + order.OrderNo,
 		}); err != nil {
 			return err
 		}
@@ -236,8 +237,8 @@ func (s *WithdrawService) onFailed(orderID int64, errMsg string) error {
 		if order.OrderStatus != model.WithdrawBroadcasting && order.OrderStatus != model.WithdrawPendingTimeout {
 			return nil
 		}
-		// 链交易失败：自动解冻用户余额（异常场景7）
-		if err := s.unfreezeOrder(tx, &order, "链交易失败"); err != nil {
+		// chain transaction failed: automatically unfreeze the user balance (failure scenario 7)
+		if err := s.unfreezeOrder(tx, &order, "chain transaction failed"); err != nil {
 			return err
 		}
 		return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
@@ -261,7 +262,7 @@ func (s *WithdrawService) onTimeout(orderID int64) error {
 		return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
 			Updates(map[string]interface{}{
 				"order_status": model.WithdrawPendingTimeout,
-				"fail_reason":  "交易长时间Pending未打包，资金保持冻结，等待人工决策",
+				"fail_reason":  "Transaction pending unmined for too long, funds remain frozen, awaiting manual decision",
 				"update_time":  gorm.Expr("now()"),
 			}).Error
 	})
@@ -270,50 +271,50 @@ func (s *WithdrawService) onTimeout(orderID int64) error {
 			WorkType:    model.WorkTypeWithdrawFail,
 			BizType:     "WITHDRAW_ORDER",
 			BizID:       orderID,
-			Description: fmt.Sprintf("提现单#%d 交易长时间Pending超时，请人工决策重发或撤销（余额保持冻结）", orderID),
+			Description: fmt.Sprintf("Withdrawal order #%d transaction pending timeout, decide manually to resend or cancel (balance stays frozen)", orderID),
 		})
 	}
 	return err
 }
 
-// Cancel 超时提现人工撤销：解冻 + 置失败
+// Cancel manually cancels a timed-out withdrawal: unfreeze + mark failed
 func (s *WithdrawService) Cancel(orderID, operatorID int64) error {
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var order model.WithdrawOrder
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", orderID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return e.New(e.CodeNotFound, "提现单不存在")
+				return e.New(e.CodeNotFound, "Withdrawal order not found")
 			}
 			return err
 		}
 		if order.OrderStatus != model.WithdrawPendingTimeout && order.OrderStatus != model.WithdrawBroadcasting {
-			return e.New(e.CodeStatusInvalid, "仅超时/广播中的提现单允许撤销: "+order.OrderStatus)
+			return e.New(e.CodeStatusInvalid, "Only timed-out/broadcasting withdrawal orders can be cancelled: "+order.OrderStatus)
 		}
-		if err := s.unfreezeOrder(tx, &order, "人工撤销"); err != nil {
+		if err := s.unfreezeOrder(tx, &order, "manual cancel"); err != nil {
 			return err
 		}
 		return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
 			Updates(map[string]interface{}{
 				"order_status": model.WithdrawFailed,
-				"fail_reason":  "人工撤销(操作人#" + fmt.Sprintf("%d", operatorID) + ")",
+				"fail_reason":  "manual cancel (operator #" + fmt.Sprintf("%d", operatorID) + ")",
 				"update_time":  gorm.Expr("now()"),
 			}).Error
 	})
 	return err
 }
 
-// Rebroadcast 超时提现人工重发
+// Rebroadcast manually resends a timed-out withdrawal.
 func (s *WithdrawService) Rebroadcast(orderID int64) error {
 	var order model.WithdrawOrder
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", orderID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return e.New(e.CodeNotFound, "提现单不存在")
+				return e.New(e.CodeNotFound, "Withdrawal order not found")
 			}
 			return err
 		}
 		if order.OrderStatus != model.WithdrawPendingTimeout {
-			return e.New(e.CodeStatusInvalid, "仅超时提现单允许重发: "+order.OrderStatus)
+			return e.New(e.CodeStatusInvalid, "Only timed-out withdrawal orders can be resent: "+order.OrderStatus)
 		}
 		return tx.Model(&model.WithdrawOrder{}).Where("id = ?", orderID).
 			Updates(map[string]interface{}{
@@ -328,7 +329,7 @@ func (s *WithdrawService) Rebroadcast(orderID int64) error {
 	return serr
 }
 
-// unfreezeOrder 解冻提现冻结资金（事务内）
+// unfreezeOrder unfreezes the withdrawal-frozen funds (inside a transaction)
 func (s *WithdrawService) unfreezeOrder(tx *gorm.DB, order *model.WithdrawOrder, reason string) error {
 	return s.ledger.Unfreeze(tx, FlowParam{
 		AccountID:   order.AccountID,
@@ -337,11 +338,11 @@ func (s *WithdrawService) unfreezeOrder(tx *gorm.DB, order *model.WithdrawOrder,
 		FlowType:    model.FlowTypeUnfreeze,
 		BizType:     "WITHDRAW_ORDER",
 		BizID:       order.ID,
-		Remark:      "提现解冻 " + order.OrderNo + " 原因:" + reason,
+		Remark:      "withdrawal unfreeze " + order.OrderNo + " reason:" + reason,
 	})
 }
 
-// List 提现单分页
+// List lists withdrawal orders with pagination.
 func (s *WithdrawService) List(status string, pageNum, pageSize int) (int64, []model.WithdrawOrder, error) {
 	q := s.db.Model(&model.WithdrawOrder{})
 	if status != "" {
@@ -356,12 +357,12 @@ func (s *WithdrawService) List(status string, pageNum, pageSize int) (int64, []m
 	return total, list, err
 }
 
-// Get 提现单详情
+// Get returns withdrawal order details.
 func (s *WithdrawService) Get(id int64) (*model.WithdrawOrder, error) {
 	var o model.WithdrawOrder
 	err := s.db.First(&o, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, e.New(e.CodeNotFound, "提现单不存在")
+		return nil, e.New(e.CodeNotFound, "Withdrawal order not found")
 	}
 	return &o, err
 }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-// Sepolia RWA 凭证测试合约（最小自包含 ERC721，无第三方依赖，Remix 直接编译部署）
-// 与中台 eth.go ABI 约定对齐：mint(address,uint256) / burn(uint256) / ownerOf / totalSupply
-// Transfer 事件 tokenId 为 indexed（标准 ERC721 风格，中台索引器已兼容解析）
+// Sepolia RWA certificate test contract (minimal self-contained ERC721, no third-party dependencies, compiles and deploys directly in Remix)
+// ABI aligned with the middleware platform's eth.go conventions: mint(address,uint256) / burn(uint256) / ownerOf / totalSupply
+// The Transfer event carries tokenId as indexed (standard ERC721 style; the platform indexer already parses it)
 contract TestRwaNFT {
     string public name = "Test RWA Certificate";
     string public symbol = "TRWA";
@@ -24,7 +24,7 @@ contract TestRwaNFT {
         owner = msg.sender;
     }
 
-    // 铸造凭证（仅合约 owner=中台 operator 广播调用）
+    // Mint a certificate (only the contract owner = platform operator can broadcast the call)
     function mint(address to, uint256 tokenId) external onlyOwner {
         require(_owners[tokenId] == address(0), "already minted");
         _owners[tokenId] = to;
@@ -33,7 +33,7 @@ contract TestRwaNFT {
         emit Transfer(address(0), to, tokenId);
     }
 
-    // 销毁凭证：token 持有者或合约 owner 可调用
+    // Burn a certificate: callable by the token holder or the contract owner
     function burn(uint256 tokenId) external {
         address holder = _owners[tokenId];
         require(holder != address(0), "not exist");
@@ -57,7 +57,7 @@ contract TestRwaNFT {
         emit Transfer(from, to, tokenId);
     }
 
-    // 标准 ERC721 转移接口（合规校验在中台业务层）
+    // Standard ERC721 transfer interface (compliance checks live in the platform business layer)
     function transferFrom(address from, address to, uint256 tokenId) external {
         require(msg.sender == _owners[tokenId], "not owner");
         _transfer(from, to, tokenId);

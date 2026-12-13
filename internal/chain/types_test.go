@@ -15,44 +15,44 @@ func TestParseTransfer(t *testing.T) {
 
 	gotFrom, gotTo, gotValue, ok := ParseTransfer(topics, data)
 	if !ok {
-		t.Fatal("解析应成功")
+		t.Fatal("parsing should succeed")
 	}
 	if gotFrom != from {
-		t.Fatalf("from 期望 %s, 实际 %s", from, gotFrom)
+		t.Fatalf("from expected %s, got %s", from, gotFrom)
 	}
 	if gotTo != to {
-		t.Fatalf("to 期望 %s, 实际 %s", to, gotTo)
+		t.Fatalf("to expected %s, got %s", to, gotTo)
 	}
 	if gotValue.Cmp(amount) != 0 {
-		t.Fatalf("value 期望 %s, 实际 %s", amount, gotValue)
+		t.Fatalf("value expected %s, got %s", amount, gotValue)
 	}
 }
 
 func TestParseTransferInvalid(t *testing.T) {
 	if _, _, _, ok := ParseTransfer([]string{Topic0Transfer}, nil); ok {
-		t.Fatal("topics不足应返回 ok=false")
+		t.Fatal("insufficient topics should return ok=false")
 	}
 	if _, _, _, ok := ParseTransfer(nil, []byte{1}); ok {
-		t.Fatal("空topics应返回 ok=false")
+		t.Fatal("empty topics should return ok=false")
 	}
 }
 
-// 地址↔topic 往返一致（长度恰为40位hex）
+// address↔topic round trip (length exactly 40 hex chars)
 func TestTopicToAddress(t *testing.T) {
 	addr := "0xabc" + strings.Repeat("0", 35) + "01"
 	if len(addr) != 42 {
-		t.Fatalf("测试地址长度错误: %d", len(addr))
+		t.Fatalf("wrong test address length: %d", len(addr))
 	}
 	if got := TopicToAddress(addressToTopic(addr)); got != addr {
-		t.Fatalf("topic往返期望 %s, 实际 %s", addr, got)
+		t.Fatalf("topic round trip expected %s, got %s", addr, got)
 	}
 }
 
-// 兼容真实链 66 字符标准 topic（0x + 64位hex）
+// compatible with real-chain 66-char standard topics (0x + 64 hex chars)
 func TestTopicToAddressStandardTopic(t *testing.T) {
 	addr := "0x" + strings.Repeat("a", 40)
 	topic := "0x" + strings.Repeat("0", 24) + strings.Repeat("a", 40)
 	if got := TopicToAddress(topic); got != addr {
-		t.Fatalf("标准topic解析期望 %s, 实际 %s", addr, got)
+		t.Fatalf("standard topic parsing expected %s, got %s", addr, got)
 	}
 }

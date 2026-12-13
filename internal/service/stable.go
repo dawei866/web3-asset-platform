@@ -15,7 +15,7 @@ import (
 	"web3-asset-platform/internal/pkg/u"
 )
 
-// StableSettleService 稳定币结算对账域（不做铸造发行，仅平台侧结算/转账/对账）
+// StableSettleService handles the stablecoin settlement domain (no minting/issuance; platform-side settlement/transfers/reconciliation only)
 type StableSettleService struct {
 	db       *gorm.DB
 	ledger   *LedgerService
@@ -25,28 +25,28 @@ type StableSettleService struct {
 	decimals int32
 }
 
-// NewStableSettleService 构造
+// NewStableSettleService constructs the service
 func NewStableSettleService(db *gorm.DB, ledger *LedgerService, gw *gateway.Gateway, wo *WorkOrderService,
 	chainID int64, decimals int32) *StableSettleService {
 	return &StableSettleService{db: db, ledger: ledger, gw: gw, wo: wo, chainID: chainID, decimals: decimals}
 }
 
-// ToRawAmount 业务金额 → 链上最小单位
+// ToRawAmount converts a business amount to the on-chain smallest unit
 func (s *StableSettleService) ToRawAmount(amount decimal.Decimal) *big.Int {
 	return amount.Mul(decimal.New(1, s.decimals)).BigInt()
 }
 
-// SpecialAccountID 获取稳定币结算专户账户ID
+// SpecialAccountID returns the account ID of the stablecoin settlement special account
 func (s *StableSettleService) SpecialAccountID() (int64, error) {
 	var acc model.Account
 	err := s.db.Where("account_type = ?", model.AccountTypeStableSpecial).First(&acc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, e.New(e.CodeInternal, "稳定币结算专户不存在，请检查种子数据")
+		return 0, e.New(e.CodeInternal, "stablecoin settlement special account not found, check seed data")
 	}
 	return acc.ID, err
 }
 
-// CreateForRedeem 由RWA赎回业务触发生成结算申请单（biz_type=RWA_REDEEM）
+// CreateForRedeem creates a settlement order triggered by the RWA redemption flow (biz_type=RWA_REDEEM)
 func (s *StableSettleService) CreateForRedeem(redeemID int64, receiver string, amount decimal.Decimal) (*model.StablecoinSettleOrder, error) {
 	order := model.StablecoinSettleOrder{
 		SettleNo:        u.GenOrderNo(u.PrefixSettle),
@@ -64,18 +64,18 @@ func (s *StableSettleService) CreateForRedeem(redeemID int64, receiver string, a
 	return &order, nil
 }
 
-// Audit 结算单审批：通过则冻结专户资金并广播转账
+// Audit approves or rejects a settlement order: on approval it freezes the special account funds and broadcasts the transfer
 func (s *StableSettleService) Audit(settleID, operatorID int64, pass bool) error {
 	var order model.StablecoinSettleOrder
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ?", settleID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return e.New(e.CodeNotFound, "结算单不存在")
+				return e.New(e.CodeNotFound, "settlement order not found")
 			}
 			return err
 		}
 		if order.Status != model.SettleWaitAudit {
-			return e.New(e.CodeStatusInvalid, "结算单状态不在审批环节: "+order.Status)
+			return e.New(e.CodeStatusInvalid, "settlement order is not in the audit stage: "+order.Status)
 		}
 		if !pass {
 			return tx.Model(&model.StablecoinSettleOrder{}).Where("id = ?", settleID).
@@ -85,7 +85,7 @@ func (s *StableSettleService) Audit(settleID, operatorID int64, pass bool) error
 		if err != nil {
 			return err
 		}
-		// 结算预扣冻结：专户资金锁定
+		// Pre-settlement freeze: lock special account funds
 		if err := s.ledger.Freeze(tx, FlowParam{
 			AccountID:   specialID,
 			AssetSymbol: order.AssetSymbol,
@@ -93,7 +93,7 @@ func (s *StableSettleService) Audit(settleID, operatorID int64, pass bool) error
 			FlowType:    model.FlowTypeFreeze,
 			BizType:     "SETTLE_ORDER",
 			BizID:       order.ID,
-			Remark:      "结算转账冻结 " + order.SettleNo,
+			Remark:      "Freeze for settlement transfer " + order.SettleNo,
 		}); err != nil {
 			return err
 		}
@@ -106,15 +106,16 @@ func (s *StableSettleService) Audit(settleID, operatorID int64, pass bool) error
 	if !pass {
 		return nil
 	}
-	// 广播稳定币转账（专户 → 收款地址）
+	// Broadcast the stablecoin transfer (special account → receiver address)
 	_, serr := s.gw.SubmitStableTransfer(order.ID, order.ReceiverAddress, s.ToRawAmount(order.Amount))
 	return serr
 }
 
-// OnTxStatus 链交易状态回调：
-//   CONFIRMED → 专户扣减冻结，结算成功
-//   FAILED    → 解冻，结算失败
-//   PENDING_TIMEOUT → 工单告警
+// OnTxStatus handles on-chain transaction status callbacks:
+//
+//	CONFIRMED → debit the frozen funds from the special account, settlement succeeded
+//	FAILED    → unfreeze, settlement failed
+//	PENDING_TIMEOUT → work order alert
 func (s *StableSettleService) OnTxStatus(settleID int64, status, errMsg string) {
 	switch status {
 	case model.TxStatusConfirmed:
@@ -126,7 +127,7 @@ func (s *StableSettleService) OnTxStatus(settleID int64, status, errMsg string) 
 			WorkType:    model.WorkTypeFundDiff,
 			BizType:     "SETTLE_ORDER",
 			BizID:       settleID,
-			Description: fmt.Sprintf("稳定币结算单#%d 转账长时间Pending，请人工核查", settleID),
+			Description: fmt.Sprintf("Stablecoin settlement order #%d transfer has been pending for too long, manual review required", settleID),
 		})
 	}
 }
@@ -151,7 +152,7 @@ func (s *StableSettleService) onConfirmed(settleID int64) error {
 			FlowType:    model.FlowTypeSettlePay,
 			BizType:     "SETTLE_ORDER",
 			BizID:       order.ID,
-			Remark:      "稳定币结算支出 " + order.SettleNo,
+			Remark:      "Stablecoin settlement payout " + order.SettleNo,
 		}); err != nil {
 			return err
 		}
@@ -173,7 +174,7 @@ func (s *StableSettleService) onFailed(settleID int64, errMsg string) error {
 		if err != nil {
 			return err
 		}
-		// 转账失败：解冻专户资金
+		// Transfer failed: unfreeze the special account funds
 		if err := s.ledger.Unfreeze(tx, FlowParam{
 			AccountID:   specialID,
 			AssetSymbol: order.AssetSymbol,
@@ -181,7 +182,7 @@ func (s *StableSettleService) onFailed(settleID int64, errMsg string) error {
 			FlowType:    model.FlowTypeUnfreeze,
 			BizType:     "SETTLE_ORDER",
 			BizID:       order.ID,
-			Remark:      "结算转账失败解冻 " + order.SettleNo,
+			Remark:      "Unfreeze after failed settlement transfer " + order.SettleNo,
 		}); err != nil {
 			return err
 		}
@@ -190,7 +191,7 @@ func (s *StableSettleService) onFailed(settleID int64, errMsg string) error {
 	})
 }
 
-// List 结算单分页
+// List returns settlement orders with pagination
 func (s *StableSettleService) List(status string, pageNum, pageSize int) (int64, []model.StablecoinSettleOrder, error) {
 	q := s.db.Model(&model.StablecoinSettleOrder{})
 	if status != "" {
@@ -205,12 +206,12 @@ func (s *StableSettleService) List(status string, pageNum, pageSize int) (int64,
 	return total, list, err
 }
 
-// Get 结算单详情
+// Get returns settlement order details
 func (s *StableSettleService) Get(id int64) (*model.StablecoinSettleOrder, error) {
 	var o model.StablecoinSettleOrder
 	err := s.db.First(&o, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, e.New(e.CodeNotFound, "结算单不存在")
+		return nil, e.New(e.CodeNotFound, "settlement order not found")
 	}
 	return &o, err
 }

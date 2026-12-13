@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// TestWebhookNotify webhook 通道：POST JSON（title/detail/time）到目标地址
+// TestWebhookNotify webhook channel: POST JSON (title/detail/time) to the target URL
 func TestWebhookNotify(t *testing.T) {
 	got := make(chan map[string]string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -21,32 +21,32 @@ func TestWebhookNotify(t *testing.T) {
 
 	w := NewWebhookNotifier(srv.URL)
 	if w == nil {
-		t.Fatal("URL 非空应构造成功")
+		t.Fatal("non-empty URL should construct successfully")
 	}
-	w.Notify("对账差异告警", "链=100 账=90")
+	w.Notify("Reconciliation difference alert", "chain=100 ledger=90")
 
 	select {
 	case m := <-got:
-		if m["title"] != "对账差异告警" || m["detail"] != "链=100 账=90" {
-			t.Fatalf("webhook 内容不符: %v", m)
+		if m["title"] != "Reconciliation difference alert" || m["detail"] != "chain=100 ledger=90" {
+			t.Fatalf("webhook payload mismatch: %v", m)
 		}
 		if _, err := time.Parse("2006-01-02 15:04:05", m["time"]); err != nil {
-			t.Fatalf("时间格式不符: %v", err)
+			t.Fatalf("unexpected time format: %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("webhook 未收到通知")
+		t.Fatal("webhook did not receive the notification")
 	}
 }
 
-// TestBuildEmptyWebhook webhook 为空：Build 仅返回日志通道，不 panic
+// TestBuildEmptyWebhook empty webhook: Build returns only the log channel and does not panic
 func TestBuildEmptyWebhook(t *testing.T) {
 	n := Build("")
-	n.Notify("标题", "内容") // 仅日志，无崩溃即通过
+	n.Notify("title", "content") // log only; passes as long as it does not crash
 }
 
-// TestNewWebhookNotifierEmptyURL URL 为空返回 nil（调用方用 Multi 自动跳过）
+// TestNewWebhookNotifierEmptyURL empty URL returns nil (callers skip it automatically via Multi)
 func TestNewWebhookNotifierEmptyURL(t *testing.T) {
 	if NewWebhookNotifier("") != nil {
-		t.Fatal("空 URL 应返回 nil")
+		t.Fatal("empty URL should return nil")
 	}
 }

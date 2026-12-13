@@ -1,7 +1,7 @@
-// Package chain 链交互统一抽象层。
-// 对上层（索引器/交易网关/对账中心）屏蔽具体链实现：
-//   - MockChain：内置内存模拟链（本地开发/测试/演示，无需真实节点）
-//   - EthClient：go-ethereum 真实 RPC 实现（Sepolia 等公链）
+// Package chain is the unified abstraction layer for chain interaction.
+// It hides concrete chain implementations from upper layers (indexer/transaction gateway/reconciliation center):
+//   - MockChain: built-in in-memory mock chain (local development/testing/demo, no real node required)
+//   - EthClient: real RPC implementation via go-ethereum (public chains such as Sepolia)
 package chain
 
 import (
@@ -11,75 +11,75 @@ import (
 	"strings"
 )
 
-// 事件与地址常量
+// Event and address constants
 const (
-	// Topic0Transfer ERC20/ERC721 Transfer 事件签名（两者 topic0 相同）
+	// Topic0Transfer is the ERC20/ERC721 Transfer event signature (both share the same topic0)
 	Topic0Transfer = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-	// AddressZero 零地址（mint 来源 / burn 去向）
+	// AddressZero is the zero address (mint source / burn destination)
 	AddressZero = "0x0000000000000000000000000000000000000000"
 )
 
-// ChainLog 统一链事件日志结构
+// ChainLog is the unified chain event log structure.
 type ChainLog struct {
 	BlockNumber uint64
 	BlockHash   string
 	TxHash      string
 	LogIndex    uint
-	Address     string   // 事件所在合约地址（小写）
-	Topics      []string // topic0=签名, topic1=from, topic2=to
-	Data        []byte   // ERC20=金额; ERC721=tokenId
+	Address     string   // contract address emitting the event (lowercase)
+	Topics      []string // topic0=signature, topic1=from, topic2=to
+	Data        []byte   // ERC20=amount; ERC721=tokenId
 }
 
-// BlockHeader 区块头（链回滚检测用）
+// BlockHeader is a block header (used for chain reorg detection).
 type BlockHeader struct {
 	Number uint64
 	Hash   string
 }
 
-// TxReceipt 交易回执
+// TxReceipt is a transaction receipt.
 type TxReceipt struct {
 	TxHash      string
 	BlockNumber uint64
 	BlockHash   string
-	Status      uint64 // 1=成功 0=失败
+	Status      uint64 // 1=success 0=failed
 }
 
-// Client 链客户端统一接口
+// Client is the unified chain client interface.
 type Client interface {
-	// 基础查询
+	// Basic queries
 	ChainID(ctx context.Context) (int64, error)
-	BlockNumber(ctx context.Context) (uint64, error)                            // 最新区块高度
-	HeaderByNumber(ctx context.Context, number uint64) (*BlockHeader, error)   // 指定高度区块头
+	BlockNumber(ctx context.Context) (uint64, error)                         // latest block height
+	HeaderByNumber(ctx context.Context, number uint64) (*BlockHeader, error) // block header at a given height
 	FilterLogs(ctx context.Context, fromBlock, toBlock uint64, address string) ([]ChainLog, error)
-	// 按合约地址过滤区间日志
-	TxReceipt(ctx context.Context, txHash string) (*TxReceipt, bool, error)     // found=false 表示尚未打包
+	// filter logs in a block range by contract address
+	TxReceipt(ctx context.Context, txHash string) (*TxReceipt, bool, error) // found=false means not yet mined
 
-	// 余额与供给（对账中心使用）
+	// Balances and supply (used by the reconciliation center)
 	ERC20BalanceOf(ctx context.Context, contract, address string) (*big.Int, error)
 	NFTTotalSupply(ctx context.Context, contract string) (*big.Int, error)
-	NFTOwnerOf(ctx context.Context, contract string, tokenID *big.Int) (string, error) // 赎回时校验链上凭证所有权
+	NFTOwnerOf(ctx context.Context, contract string, tokenID *big.Int) (string, error) // verify on-chain certificate ownership at redemption
 
-	// 交易提交（交易网关使用），返回交易哈希
+	// Transaction submission (used by the transaction gateway), returns the transaction hash
 	SubmitERC20Transfer(ctx context.Context, from, to, contract string, amount *big.Int) (string, error)
 	SubmitMintNFT(ctx context.Context, contract, to string, tokenID *big.Int) (string, error)
 	SubmitBurnNFT(ctx context.Context, contract string, tokenID *big.Int) (string, error)
 }
 
-// MockController mock 链专用控制接口（仅 mock driver 下非空）
+// MockController is the control interface specific to the mock chain (non-nil only under the mock driver).
 type MockController interface {
-	// SimulateDeposit 模拟用户向平台热钱包充值（被动充值事件源）
+	// SimulateDeposit simulates a user deposit into the platform hot wallet (passive deposit event source)
 	SimulateDeposit(from, to, contract string, amount *big.Int) (string, error)
-	// RequestReorg 模拟链分叉回滚：丢弃最近 depth 个区块并重新出等高空块
+	// RequestReorg simulates a chain fork/reorg: discards the latest depth blocks and mines equal-height replacement blocks
 	RequestReorg(depth int)
-	// FailNextTx 使下一笔提交的交易在链上执行失败（测试异常场景）
+	// FailNextTx makes the next submitted transaction fail on-chain (for testing failure scenarios)
 	FailNextTx()
-	// ForceAdvanceBlocks 强制追加 n 个空块（测试辅助：推进确认数）
+	// ForceAdvanceBlocks force-appends n empty blocks (test helper: advance confirmations)
 	ForceAdvanceBlocks(n int)
 }
 
-// ParseTransfer 解析 Transfer 事件，双标准兼容：
-//   - ERC20 风格：topics[1]=from, topics[2]=to, value 编码在 data
-//   - ERC721 风格：topics[3]=tokenId（indexed），data 为空
+// ParseTransfer parses a Transfer event, compatible with both standards:
+//   - ERC20 style: topics[1]=from, topics[2]=to, value encoded in data
+//   - ERC721 style: topics[3]=tokenId (indexed), data empty
 func ParseTransfer(topics []string, data []byte) (from, to string, value *big.Int, ok bool) {
 	if len(topics) < 3 {
 		return "", "", nil, false
@@ -87,14 +87,14 @@ func ParseTransfer(topics []string, data []byte) (from, to string, value *big.In
 	from = TopicToAddress(topics[1])
 	to = TopicToAddress(topics[2])
 	if len(topics) >= 4 {
-		value = new(big.Int).SetBytes(hexToBytes(topics[3])) // ERC721: tokenId 为第三个 indexed 参数
+		value = new(big.Int).SetBytes(hexToBytes(topics[3])) // ERC721: tokenId is the third indexed parameter
 	} else {
-		value = new(big.Int).SetBytes(data) // ERC20: value 在 data
+		value = new(big.Int).SetBytes(data) // ERC20: value in data
 	}
 	return from, to, value, true
 }
 
-// hexToBytes 0x hex 转字节（异常返回空切片，value 落 0）
+// hexToBytes converts a 0x hex string to bytes (returns an empty slice on error, value falls to 0)
 func hexToBytes(h string) []byte {
 	b, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(h), "0x"))
 	if err != nil {
@@ -103,7 +103,7 @@ func hexToBytes(h string) []byte {
 	return b
 }
 
-// TopicToAddress topic 还原为 0x 地址（小写，取hex末40位，兼容任意填充长度）
+// TopicToAddress restores a topic into a 0x address (lowercase, last 40 hex chars, tolerant of any padding length)
 func TopicToAddress(topic string) string {
 	t := strings.ToLower(strings.TrimPrefix(topic, "0x"))
 	if len(t) > 40 {

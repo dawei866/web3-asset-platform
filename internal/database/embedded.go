@@ -11,12 +11,12 @@ import (
 	"web3-asset-platform/internal/config"
 )
 
-// StartEmbedded 启动进程内 PostgreSQL（本机无需安装数据库即可运行 server）。
-// 使用 V16 二进制（PG18 Windows 崩溃）+ Locale=C（中文 GBK 区域 initdb 崩溃规避）；
-// 二进制压缩包下载缓存与集成测试共享（~/.embedded-postgres-go/*.txz，已下载则秒级启动），
-// 但解压目录独立（extracted-server）：库 Start() 会清空重建解压目录，
-// 与集成测试共用默认目录时会因进程占用 DLL 互锁（服务端运行中跑不了测试）。
-// 返回 stop 函数供优雅退出调用。
+// StartEmbedded launches an in-process PostgreSQL so the server can run without a local database install.
+// Uses the V16 binary (PG18 crashes on Windows) + Locale=C (avoids initdb crashes under Chinese GBK locales);
+// the binary archive download cache is shared with integration tests (~/.embedded-postgres-go/*.txz, instant startup once downloaded),
+// but the extraction directory is separate (extracted-server): the library's Start() wipes and recreates the extraction directory,
+// and sharing the default directory with integration tests causes cross-process DLL locking (tests cannot run while the server is up).
+// Returns a stop function for graceful shutdown.
 func StartEmbedded(cfg *config.Config) (func(), error) {
 	dataPath := cfg.Database.EmbeddedDataPath
 	if dataPath == "" {
@@ -31,19 +31,19 @@ func StartEmbedded(cfg *config.Config) (func(), error) {
 			Password("postgres").
 			Database("web3app").
 			DataPath(dataPath).
-			RuntimePath(runtimePath). // 解压目录与服务端绑定，测试用默认 extracted
+			RuntimePath(runtimePath). // extraction directory bound to the server; tests use the default extracted
 			Locale("C").
 			Encoding("UTF8").
-			StartTimeout(5*time.Minute), // 首次运行含二进制下载
+			StartTimeout(5*time.Minute), // first run includes the binary download
 	)
 	if err := pg.Start(); err != nil {
-		return nil, fmt.Errorf("启动嵌入式 PostgreSQL 失败: %w", err)
+		return nil, fmt.Errorf("failed to start embedded PostgreSQL: %w", err)
 	}
 	return func() { _ = pg.Stop() }, nil
 }
 
-// defaultRuntimePath 解压目录：默认放在 ~/.embedded-postgres-go/<name>，
-// 与库默认目录并列（下载缓存共享、解压隔离）。
+// defaultRuntimePath returns the extraction directory: placed under ~/.embedded-postgres-go/<name> by default,
+// alongside the library default (shared download cache, isolated extraction).
 func defaultRuntimePath(name string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -52,7 +52,7 @@ func defaultRuntimePath(name string) string {
 	return filepath.Join(home, ".embedded-postgres-go", name)
 }
 
-// EmbeddedDSN 嵌入式实例的连接串
+// EmbeddedDSN returns the DSN for the embedded instance
 func EmbeddedDSN(port int) string {
 	return fmt.Sprintf("host=127.0.0.1 user=postgres password=postgres dbname=web3app port=%d sslmode=disable TimeZone=Asia/Shanghai", port)
 }

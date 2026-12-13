@@ -8,27 +8,27 @@ import (
 	"web3-asset-platform/internal/model"
 )
 
-// 对账结果判定：平账/单边账/金额不符
+// reconciliation result determination: equal / one-sided / amounts not match
 func TestCompareBalance(t *testing.T) {
 	cases := []struct {
 		chain, ledger decimal.Decimal
-		want           string
+		want          string
 	}{
 		{decimal.NewFromInt(100), decimal.NewFromInt(100), model.CheckResultEqual},
 		{decimal.Zero, decimal.Zero, model.CheckResultEqual},
 		{decimal.Zero, decimal.NewFromInt(100), model.CheckResultSideAccount},
 		{decimal.NewFromInt(100), decimal.Zero, model.CheckResultSideAccount},
 		{decimal.NewFromInt(100), decimal.NewFromInt(90), model.CheckResultAmountNotMatch},
-		{decimal.NewFromFloat(0.1), decimal.NewFromFloat(0.100), model.CheckResultEqual}, // 精度无关
+		{decimal.NewFromFloat(0.1), decimal.NewFromFloat(0.100), model.CheckResultEqual}, // precision independent
 	}
 	for _, c := range cases {
 		if got := compareBalance(c.chain, c.ledger); got != c.want {
-			t.Errorf("compare(%s,%s) 期望 %s, 实际 %s", c.chain, c.ledger, c.want, got)
+			t.Errorf("compare(%s,%s) expected %s, got %s", c.chain, c.ledger, c.want, got)
 		}
 	}
 }
 
-// 业务金额 → 链上最小单位（6位精度）
+// business amount → smallest on-chain unit (6 decimals)
 func TestToRawAmount(t *testing.T) {
 	w := NewWithdrawService(nil, nil, nil, nil, nil, 1, 6)
 	cases := []struct {
@@ -43,7 +43,7 @@ func TestToRawAmount(t *testing.T) {
 	for _, c := range cases {
 		v, _ := decimal.NewFromString(c.in)
 		if got := w.ToRawAmount(v).String(); got != c.want {
-			t.Errorf("ToRawAmount(%s) 期望 %s, 实际 %s", c.in, c.want, got)
+			t.Errorf("ToRawAmount(%s) expected %s, got %s", c.in, c.want, got)
 		}
 	}
 }

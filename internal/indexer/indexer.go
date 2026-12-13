@@ -1,8 +1,8 @@
-// Package indexer 链事件索引服务（公共底座核心）：
-//   - 区块区间轮询 + 断点续跑（t_chain_sync_point）
-//   - 事件标准化落库 + tx_hash/log_index 全局幂等
-//   - 链分叉/区块回滚检测 → 冲红回退 + 回滚工单
-//   - 事件按合约/方向分发至业务模块（充值/结算/Mint/Burn）
+// Package indexer is the chain event indexing service (core of the common base):
+//   - block-range polling + resumable checkpoints (t_chain_sync_point)
+//   - normalized event persistence with global idempotency on tx_hash/log_index
+//   - chain fork/block reorg detection → reversal entries + rollback work orders
+//   - events dispatched by contract/direction to business modules (deposit/settlement/Mint/Burn)
 package indexer
 
 import (
@@ -31,16 +31,17 @@ import (
 	"web3-asset-platform/internal/service"
 )
 
-// ContractBinding 合约绑定：业务模块向索引器注册的事件处理声明（可插拔扩展点）
+// ContractBinding is a contract binding: an event-handling declaration registered by business
+// modules with the indexer (pluggable extension point).
 type ContractBinding struct {
-	Decimals   int32     // ERC20 精度（AsNFT=false 时用于金额换算）
-	AsNFT      bool      // true: 事件 value 视为 tokenId（不做金额换算）
-	Handler    func(lg chain.ChainLog, from, to string, value *big.Int) error // 新事件业务处理（nil=仅底座校验）
-	Reactivate func(txHash string, logIndex, blockNumber int64) error          // 回滚事件重新打包激活（可空）
-	OnRollback func(fromBlock int64) error                                    // 回滚区间业务冲红（可空）
+	Decimals   int32                                                          // ERC20 decimals (used for amount conversion when AsNFT=false)
+	AsNFT      bool                                                           // true: the event value is treated as tokenId (no amount conversion)
+	Handler    func(lg chain.ChainLog, from, to string, value *big.Int) error // new event business handling (nil=base validation only)
+	Reactivate func(txHash string, logIndex, blockNumber int64) error         // reactivate events repackaged after rollback (optional)
+	OnRollback func(fromBlock int64) error                                    // business reversal for the rollback range (optional)
 }
 
-// Indexer 链索引器
+// Indexer is the chain indexer.
 type Indexer struct {
 	db       *gorm.DB
 	client   chain.Client
@@ -48,12 +49,12 @@ type Indexer struct {
 	gw       *gateway.Gateway
 	wo       *service.WorkOrderService
 	notifier notify.Notifier
-	syncHook func(latest int64) error // 每轮同步完成钩子（如充值订单确认数推进），SetSyncHook 注入
+	syncHook func(latest int64) error // hook fired after each sync round (e.g. advancing deposit order confirmations), injected via SetSyncHook
 	mu       sync.RWMutex
-	bindings map[string]ContractBinding // normalize(合约地址) → 绑定声明
+	bindings map[string]ContractBinding // normalize(contract address) → binding declaration
 }
 
-// New 构造
+// New constructs an indexer.
 func New(db *gorm.DB, client chain.Client, cfg *config.Config, gw *gateway.Gateway,
 	wo *service.WorkOrderService, notifier notify.Notifier) *Indexer {
 	if notifier == nil {
@@ -63,17 +64,17 @@ func New(db *gorm.DB, client chain.Client, cfg *config.Config, gw *gateway.Gatew
 		notifier: notifier, bindings: map[string]ContractBinding{}}
 }
 
-// Bind 注册合约绑定（业务接入点）：新业务无需修改索引器代码
+// Bind registers a contract binding (business integration point): new business modules need no indexer changes.
 func (i *Indexer) Bind(contract string, b ContractBinding) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.bindings[u.NormalizeAddress(contract)] = b
 }
 
-// SetSyncHook 注册每轮同步完成钩子（如充值订单确认数推进、对账等周期性联动）
+// SetSyncHook registers the post-sync hook (e.g. deposit order confirmation advancement, reconciliation and other periodic triggers).
 func (i *Indexer) SetSyncHook(fn func(latest int64) error) { i.syncHook = fn }
 
-// binding 查询合约绑定
+// binding looks up a contract binding.
 func (i *Indexer) binding(addr string) (ContractBinding, bool) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
@@ -81,7 +82,7 @@ func (i *Indexer) binding(addr string) (ContractBinding, bool) {
 	return b, ok
 }
 
-// contractList 已注册合约地址列表（同步/回滚遍历用）
+// contractList returns the registered contract addresses (used for sync/rollback traversal).
 func (i *Indexer) contractList() []string {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
@@ -92,48 +93,50 @@ func (i *Indexer) contractList() []string {
 	return out
 }
 
-// Run 启动轮询循环（goroutine 调用）
-// RPC 不稳定容错：连续失败 5 次熔断，冷却 30s 后半开试探（防止节点故障时雪崩刷日志）
+// Run starts the polling loop (invoked in a goroutine).
+// Fault tolerance for unstable RPC: opens the circuit after 5 consecutive failures, half-open probe after a 30s cooldown
+// (prevents log avalanches when a node goes down).
 func (i *Indexer) Run(ctx context.Context) {
 	interval := time.Duration(i.cfg.Chain.BlockPollSeconds) * time.Second
 	cb := resilience.NewCircuit(5, 30*time.Second)
-	log.Printf("[indexer] 启动区块同步循环 interval=%v chain=%s", interval, i.cfg.Chain.Driver)
+	log.Printf("[indexer] starting block sync loop interval=%v chain=%s", interval, i.cfg.Chain.Driver)
 	for {
 		select {
 		case <-ctx.Done():
-			log.Printf("[indexer] 停止")
+			log.Printf("[indexer] stopped")
 			return
 		case <-time.After(interval):
 			if !cb.Allow() {
-				log.Printf("[indexer][熔断] 链节点持续异常，本轮跳过（状态=%s）", cb.State())
+				log.Printf("[indexer][circuit-open] chain node persistently failing, skipping this round (state=%s)", cb.State())
 				continue
 			}
-			// 单轮 panic 隔离（如异常日志/脏数据触发）：恢复并记告警，绝不让索引 goroutine 崩掉整个进程
+			// per-round panic isolation (e.g. triggered by abnormal logs/dirty data): recover and raise an alert,
+			// never let the indexing goroutine crash the whole process
 			syncErr := func() (err error) {
 				defer func() {
 					if r := recover(); r != nil {
 						err = fmt.Errorf("panic: %v", r)
-						log.Printf("[indexer][告警] 同步轮次 panic 已恢复: %v\n%s", r, debug.Stack())
+						log.Printf("[indexer][alert] sync round panic recovered: %v\n%s", r, debug.Stack())
 					}
 				}()
 				return i.SyncOnce(ctx)
 			}()
 			cb.Record(syncErr == nil)
 			if syncErr != nil {
-				log.Printf("[indexer][告警] 同步异常(连续%d次): %v", cb.Fails(), syncErr)
+				log.Printf("[indexer][alert] sync error (%d consecutive): %v", cb.Fails(), syncErr)
 			}
 		}
 	}
 }
 
-// SyncOnce 单轮同步：回滚检测 → 批量拉取事件 → 分发处理 → 推进确认数/状态机
+// SyncOnce performs a single sync round: reorg detection → batch event fetch → dispatch handling → advance confirmations/state machine
 func (i *Indexer) SyncOnce(ctx context.Context) error {
 	latest, err := i.client.BlockNumber(ctx)
 	if err != nil {
-		return e.New(e.CodeChainError, "获取最新区块失败: "+err.Error())
+		return e.New(e.CodeChainError, "failed to fetch latest block: "+err.Error())
 	}
 
-	// 1. 链重组/回滚检测（以已入库事件所在区块哈希为准；模拟链可经 reorg_check=false 关闭）
+	// 1. chain reorg/rollback detection (based on block hashes of persisted events; mock chains can disable via reorg_check=false)
 	rollbackFrom := int64(0)
 	if i.cfg.Chain.ReorgCheck == nil || *i.cfg.Chain.ReorgCheck {
 		var err error
@@ -143,35 +146,35 @@ func (i *Indexer) SyncOnce(ctx context.Context) error {
 		}
 	}
 	if rollbackFrom > 0 {
-		log.Printf("[indexer][告警] 检测到区块回滚: fromBlock=%d latest=%d", rollbackFrom, latest)
+		log.Printf("[indexer][alert] block rollback detected: fromBlock=%d latest=%d", rollbackFrom, latest)
 		if err := i.handleRollback(rollbackFrom); err != nil {
-			return fmt.Errorf("处理区块回滚失败: %w", err)
+			return fmt.Errorf("failed to handle block rollback: %w", err)
 		}
 	}
 
-	// 2. 各绑定合约区间事件同步（断点续跑；合约清单来自注册表）
+	// 2. sync events per bound contract within the range (resumable checkpoints; contract list from the registry)
 	for _, contract := range i.contractList() {
 		if err := i.syncContract(ctx, contract, latest); err != nil {
 			return err
 		}
 	}
 
-	// 3. 同步完成钩子（默认：充值订单确认数推进，达标记账入账）
+	// 3. post-sync hook (default: advance deposit order confirmations, credit when threshold reached)
 	if i.syncHook != nil {
 		if err := i.syncHook(int64(latest)); err != nil {
-			log.Printf("[indexer][告警] 同步钩子异常: %v", err)
+			log.Printf("[indexer][alert] sync hook error: %v", err)
 		}
 	}
 
-	// 4. 交易网关状态机推进（BROADCASTED→CONFIRMED→FINAL / FAILED）
+	// 4. advance the transaction gateway state machine (BROADCASTED→CONFIRMED→FINAL / FAILED)
 	if err := i.gw.SyncStatus(ctx, latest); err != nil {
-		log.Printf("[indexer][告警] 网关状态推进异常: %v", err)
+		log.Printf("[indexer][alert] gateway state advancement error: %v", err)
 	}
 	return nil
 }
 
-// detectReorg 检测最近回滚窗口内已入库事件的区块哈希是否与当前链一致
-// 返回受影响的最小区块高度（0=无回滚）
+// detectReorg checks whether the block hashes of persisted events within the recent rollback window match the current chain.
+// Returns the smallest affected block height (0=no rollback).
 func (i *Indexer) detectReorg(ctx context.Context) (int64, error) {
 	window := int64(i.cfg.Chain.FinalThreshold + 5)
 	var events []model.ChainEventRaw
@@ -187,15 +190,16 @@ func (i *Indexer) detectReorg(ctx context.Context) (int64, error) {
 		}
 		header, err := i.client.HeaderByNumber(ctx, uint64(ev.BlockNumber))
 		if err != nil || header == nil || header.Hash == "" {
-			continue // 节点暂不可查/该高度不可得，跳过
+			continue // node temporarily unavailable/height unavailable, skip
 		}
 		if !strings.EqualFold(header.Hash, ev.BlockHash) {
-			// 二次确认：排除节点瞬时竞态（如刚打包块的RPC视图短暂不一致），两次均不一致才判定回滚
+			// double check: rule out transient node races (e.g. briefly inconsistent RPC view of a freshly mined
+			// block); only conclude rollback when both checks disagree
 			header, err = i.client.HeaderByNumber(ctx, uint64(ev.BlockNumber))
 			if err != nil || header == nil || header.Hash == "" || strings.EqualFold(header.Hash, ev.BlockHash) {
 				continue
 			}
-			log.Printf("[indexer] 区块哈希不一致 height=%d old=%s new=%s", ev.BlockNumber, ev.BlockHash, header.Hash)
+			log.Printf("[indexer] block hash mismatch height=%d old=%s new=%s", ev.BlockNumber, ev.BlockHash, header.Hash)
 			if minAffected == 0 || ev.BlockNumber < minAffected {
 				minAffected = ev.BlockNumber
 			}
@@ -204,9 +208,9 @@ func (i *Indexer) detectReorg(ctx context.Context) (int64, error) {
 	return minAffected, nil
 }
 
-// handleRollback 处理回滚：事件标记ROLLBACK → 重置各绑定合约同步位点 → 业务冲红回调 → 汇总工单+告警
+// handleRollback handles a rollback: mark events ROLLBACK → reset sync points of bound contracts → business reversal callbacks → summary work order + alert
 func (i *Indexer) handleRollback(fromBlock int64) error {
-	// 事务内：事件标记 + 同步位点重置
+	// inside a transaction: event marking + sync point reset
 	err := i.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.ChainEventRaw{}).
 			Where("block_number >= ? AND status = ?", fromBlock, model.EventStatusProcessed).
@@ -225,26 +229,27 @@ func (i *Indexer) handleRollback(fromBlock int64) error {
 	if err != nil {
 		return err
 	}
-	// 各绑定业务的回滚冲红回调（事务外执行避免长事务）
+	// reversal callbacks of bound business modules (executed outside the transaction to avoid long transactions)
 	for _, c := range i.contractList() {
 		if b, ok := i.binding(c); ok && b.OnRollback != nil {
 			if err := b.OnRollback(fromBlock); err != nil {
-				log.Printf("[indexer][告警] 合约 %s 回滚回调异常: %v", c, err)
+				log.Printf("[indexer][alert] rollback callback error for contract %s: %v", c, err)
 			}
 		}
 	}
-	// 汇总回滚工单 + 告警外发
+	// summary rollback work order + alert delivery
 	_, _ = i.wo.Create(0, service.CreateParam{
 		WorkType:    model.WorkTypeBlockRollback,
 		BizType:     "CHAIN",
-		Description: fmt.Sprintf("检测到链分叉回滚 fromBlock=%d，已自动冲红受影响流水并回退余额，请复核", fromBlock),
+		Description: fmt.Sprintf("Chain fork/reorg detected at fromBlock=%d; affected flows have been automatically reversed and balances rolled back, please review", fromBlock),
 	})
-	i.notifier.Notify("区块回滚告警",
-		fmt.Sprintf("检测到链分叉回滚 fromBlock=%d，受影响充值单已自动冲红回退并生成工单，请人工复核", fromBlock))
+	i.notifier.Notify("Block rollback alert",
+		fmt.Sprintf("Chain fork/reorg detected at fromBlock=%d; affected deposit orders have been automatically reversed and a work order generated, manual review required", fromBlock))
 	return nil
 }
 
-// topic0 取事件签名：匿名事件（无 topics）返回空串，落库后由 ParseTransfer 判定 Discarded
+// topic0 returns the event signature: anonymous events (no topics) return an empty string;
+// after persistence ParseTransfer will classify them as Discarded
 func topic0(topics []string) string {
 	if len(topics) == 0 {
 		return ""
@@ -252,14 +257,15 @@ func topic0(topics []string) string {
 	return topics[0]
 }
 
-// syncContract 同步单合约事件区间
+// syncContract syncs the event range of a single contract
 func (i *Indexer) syncContract(ctx context.Context, contract string, latest uint64) error {
 	addr := u.NormalizeAddress(contract)
 	var sp model.ChainSyncPoint
 	err := i.db.Where("chain_id = ? AND contract_address = ?", i.cfg.Chain.ChainID, addr).First(&sp).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			// 新建位点置 -1：下一轮从创世块 0 起扫（Hardhat 等链首笔部署/铸造交易即块0，跳过会漏事件）
+			// create the sync point at -1: next round starts from genesis block 0 (on Hardhat-like chains the
+			// first deployment/mint transaction is at block 0; skipping it would miss events)
 			sp = model.ChainSyncPoint{ChainID: i.cfg.Chain.ChainID, ContractAddress: addr, LastSyncedBlock: -1}
 			if err := i.db.Create(&sp).Error; err != nil {
 				return err
@@ -282,14 +288,14 @@ func (i *Indexer) syncContract(ctx context.Context, contract string, latest uint
 	}
 	logs, err := i.client.FilterLogs(ctx, from, to, addr)
 	if err != nil {
-		return e.New(e.CodeChainError, "拉取区块日志失败: "+err.Error())
+		return e.New(e.CodeChainError, "failed to fetch block logs: "+err.Error())
 	}
 	for _, lg := range logs {
 		if perr := i.processLog(lg); perr != nil {
-			log.Printf("[indexer][告警] 事件处理异常 tx=%s: %v", lg.TxHash, perr)
+			log.Printf("[indexer][alert] event handling error tx=%s: %v", lg.TxHash, perr)
 		}
 	}
-	// 推进同步位点
+	// advance the sync point
 	if err := i.db.Model(&model.ChainSyncPoint{}).Where("id = ?", sp.ID).
 		Update("last_synced_block", int64(to)).Error; err != nil {
 		return err
@@ -297,28 +303,29 @@ func (i *Indexer) syncContract(ctx context.Context, contract string, latest uint
 	return nil
 }
 
-// processLog 单事件处理：幂等落库 → 绑定表分发（业务注册制，底座不改码）
+// processLog handles a single event: idempotent persistence → dispatch to bindings (business registration based, base code unchanged)
 func (i *Indexer) processLog(lg chain.ChainLog) error {
-	// 幂等落库（tx_hash+log_index 唯一约束）
+	// idempotent persistence (tx_hash+log_index unique constraint)
 	created, err := i.persistEvent(lg)
 	if err != nil {
 		return err
 	}
 	if !created {
-		return nil // 重复推送：直接丢弃，绝不重复记账
+		return nil // duplicate push: discard outright, never double-book
 	}
 	from, to, value, ok := chain.ParseTransfer(lg.Topics, lg.Data)
 	if !ok {
 		i.markEventStatus(lg, model.EventStatusDiscarded)
 		return nil
 	}
-	// 未绑定合约：丢弃（新业务通过 Bind 注册，无需修改索引器）
+	// unbound contract: discard (new business registers via Bind, no indexer changes needed)
 	b, bound := i.binding(lg.Address)
 	if !bound {
 		i.markEventStatus(lg, model.EventStatusDiscarded)
 		return nil
 	}
-	// 底座通用校验：广播交易事件一致性（金额/tokenId与业务单据比对，异常落FUND_DIFF工单）
+	// base-level generic validation: broadcast transaction event consistency (amount/tokenId compared against the
+	// business document; mismatches produce a FUND_DIFF work order)
 	amount := decimal.Zero
 	var tokenID *big.Int
 	if b.AsNFT {
@@ -327,9 +334,9 @@ func (i *Indexer) processLog(lg chain.ChainLog) error {
 		amount = decimal.NewFromBigInt(value, -b.Decimals)
 	}
 	if verr := i.verifyBroadcastEvent(lg.TxHash, from, to, amount, tokenID); verr != nil {
-		log.Printf("[indexer][告警] 广播事件校验异常 tx=%s: %v", lg.TxHash, verr)
+		log.Printf("[indexer][alert] broadcast event validation error tx=%s: %v", lg.TxHash, verr)
 	}
-	// 业务事件处理（充值入账等，由业务注册的 Handler 决定）
+	// business event handling (deposit crediting etc., determined by the business-registered Handler)
 	if b.Handler != nil {
 		if herr := b.Handler(lg, from, to, value); herr != nil {
 			return herr
@@ -339,8 +346,8 @@ func (i *Indexer) processLog(lg chain.ChainLog) error {
 	return nil
 }
 
-// persistEvent 幂等落库：重复事件返回 created=false；
-// 回滚后重新出现（reorg re-include）的事件重新置为PENDING允许再次处理
+// persistEvent persists events idempotently: returns created=false for duplicates;
+// events that reappear after a rollback (reorg re-include) are reset to PENDING to allow reprocessing
 func (i *Indexer) persistEvent(lg chain.ChainLog) (bool, error) {
 	var b strings.Builder
 	b.WriteString("topics=")
@@ -354,7 +361,7 @@ func (i *Indexer) persistEvent(lg chain.ChainLog) (bool, error) {
 		TxHash:          lg.TxHash,
 		LogIndex:        int64(lg.LogIndex),
 		ContractAddress: lg.Address,
-		Topic0:          topic0(lg.Topics), // 匿名事件 topics 为空，不可直接下标
+		Topic0:          topic0(lg.Topics), // anonymous events have empty topics; cannot index directly
 		EventData:       b.String(),
 		Status:          model.EventStatusPending,
 	}
@@ -363,19 +370,19 @@ func (i *Indexer) persistEvent(lg chain.ChainLog) (bool, error) {
 		return false, res.Error
 	}
 	if res.RowsAffected == 0 {
-		// 已存在：若为回滚态则重新激活（reorg后交易重新打包）
+		// already exists: reactivate if in rollback state (transaction repackaged after reorg)
 		var exist model.ChainEventRaw
 		if err := i.db.Where("tx_hash = ? AND log_index = ?", lg.TxHash, lg.LogIndex).First(&exist).Error; err == nil {
 			if exist.Status == model.EventStatusRollback {
 				i.db.Model(&model.ChainEventRaw{}).Where("id = ?", exist.ID).
 					Updates(map[string]interface{}{"status": model.EventStatusPending, "block_hash": lg.BlockHash, "block_number": int64(lg.BlockNumber)})
-				// 业务侧重新激活回调（充值单 ROLLBACK→WAIT_CONFIRM 等）
+				// business-side reactivation callback (e.g. deposit order ROLLBACK→WAIT_CONFIRM)
 				if b, ok := i.binding(exist.ContractAddress); ok && b.Reactivate != nil {
 					if rerr := b.Reactivate(lg.TxHash, int64(lg.LogIndex), int64(lg.BlockNumber)); rerr != nil {
-						log.Printf("[indexer][告警] 事件重新激活回调异常 tx=%s: %v", lg.TxHash, rerr)
+						log.Printf("[indexer][alert] event reactivation callback error tx=%s: %v", lg.TxHash, rerr)
 					}
 				}
-				return true, nil // 返回true：本轮继续走下方分派逻辑重新处理（Handler内幂等兜底）
+				return true, nil // return true: proceed with the dispatch logic below for reprocessing (Handler provides idempotent fallback)
 			}
 		}
 		return false, nil
@@ -383,14 +390,14 @@ func (i *Indexer) persistEvent(lg chain.ChainLog) (bool, error) {
 	return true, nil
 }
 
-// verifyBroadcastEvent 广播交易事件一致性校验（异常场景4：链上金额和业务单据金额不匹配）
-//   - usdc事件：校验收款地址与金额
-//   - nft事件：校验 tokenId
-//   不匹配：拒绝入账语义 → 生成资金差异工单（不自动调账）
+// verifyBroadcastEvent validates broadcast transaction event consistency (scenario 4: on-chain amount does not match the business document)
+//   - usdc events: validate the receiving address and amount
+//   - nft events: validate the tokenId
+//     On mismatch: reject crediting semantics → generate a fund-difference work order (no automatic adjustment)
 func (i *Indexer) verifyBroadcastEvent(txHash, from, to string, amount decimal.Decimal, tokenID *big.Int) error {
 	btx, err := i.gw.FindByTxHash(txHash)
 	if err != nil {
-		return nil // 非本平台广播交易（如外部用户互转），无需校验
+		return nil // not broadcast by this platform (e.g. transfers between external users), no validation needed
 	}
 	mismatch := ""
 	switch btx.BizType {
@@ -400,7 +407,7 @@ func (i *Indexer) verifyBroadcastEvent(txHash, from, to string, amount decimal.D
 			return err
 		}
 		if order.TargetAddress != to || !order.Amount.Equal(amount) {
-			mismatch = fmt.Sprintf("提现单#%d 期望 to=%s amount=%s 实际 to=%s amount=%s",
+			mismatch = fmt.Sprintf("withdrawal order #%d expected to=%s amount=%s got to=%s amount=%s",
 				order.ID, order.TargetAddress, order.Amount.String(), to, amount.String())
 		}
 	case model.BizTypeStableTransfer:
@@ -409,7 +416,7 @@ func (i *Indexer) verifyBroadcastEvent(txHash, from, to string, amount decimal.D
 			return err
 		}
 		if order.ReceiverAddress != to || !order.Amount.Equal(amount) {
-			mismatch = fmt.Sprintf("结算单#%d 期望 to=%s amount=%s 实际 to=%s amount=%s",
+			mismatch = fmt.Sprintf("settlement order #%d expected to=%s amount=%s got to=%s amount=%s",
 				order.ID, order.ReceiverAddress, order.Amount.String(), to, amount.String())
 		}
 	case model.BizTypeRwaMint:
@@ -418,7 +425,7 @@ func (i *Indexer) verifyBroadcastEvent(txHash, from, to string, amount decimal.D
 			return err
 		}
 		if issue.ReceiverAddress != to || issue.TokenID.BigInt().Cmp(tokenID) != 0 {
-			mismatch = fmt.Sprintf("发行单#%d 期望 to=%s tokenId=%s 实际 to=%s tokenId=%s",
+			mismatch = fmt.Sprintf("issuance order #%d expected to=%s tokenId=%s got to=%s tokenId=%s",
 				issue.ID, issue.ReceiverAddress, issue.TokenID.String(), to, tokenID.String())
 		}
 	case model.BizTypeRwaBurn:
@@ -427,7 +434,7 @@ func (i *Indexer) verifyBroadcastEvent(txHash, from, to string, amount decimal.D
 			return err
 		}
 		if apply.TokenID.BigInt().Cmp(tokenID) != 0 {
-			mismatch = fmt.Sprintf("赎回单#%d 期望 tokenId=%s 实际 tokenId=%s",
+			mismatch = fmt.Sprintf("redemption order #%d expected tokenId=%s got tokenId=%s",
 				apply.ID, apply.TokenID.String(), tokenID.String())
 		}
 	}
@@ -436,13 +443,13 @@ func (i *Indexer) verifyBroadcastEvent(txHash, from, to string, amount decimal.D
 			WorkType:    model.WorkTypeFundDiff,
 			BizType:     btx.BizType,
 			BizID:       btx.BizID,
-			Description: "链上事件与业务单据不一致，拒绝按原单据语义入账: " + mismatch,
+			Description: "On-chain event does not match the business document, crediting under the original document semantics rejected: " + mismatch,
 		})
 	}
 	return nil
 }
 
-// markEventStatus 更新事件处理状态（事件表状态为处理标记，允许变更）
+// markEventStatus updates the event processing status (the event table status is a processing marker and may change)
 func (i *Indexer) markEventStatus(lg chain.ChainLog, status string) {
 	i.db.Model(&model.ChainEventRaw{}).
 		Where("tx_hash = ? AND log_index = ?", lg.TxHash, lg.LogIndex).

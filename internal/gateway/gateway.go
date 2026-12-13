@@ -1,5 +1,6 @@
-// Package gateway 交易网关：链上交易的组装、签名广播、全生命周期状态机追踪、失败回调。
-// 状态机：BROADCASTED → CONFIRMED → FINAL / FAILED / PENDING_TIMEOUT
+// Package gateway is the transaction gateway: assembles and broadcasts on-chain transactions,
+// tracks the full lifecycle state machine, and handles failure callbacks.
+// State machine: BROADCASTED → CONFIRMED → FINAL / FAILED / PENDING_TIMEOUT
 package gateway
 
 import (
@@ -22,22 +23,22 @@ import (
 	"web3-asset-platform/internal/pkg/sysconf"
 )
 
-// Callback 业务回调：bizID + 新状态 + 错误信息
-// 状态取值：CONFIRMED / FAILED / PENDING_TIMEOUT
+// Callback is a business callback: bizID + new status + error message.
+// Status values: CONFIRMED / FAILED / PENDING_TIMEOUT
 type Callback func(bizID int64, status string, errMsg string)
 
-// Gateway 交易网关
+// Gateway is the transaction gateway.
 type Gateway struct {
-	db       *gorm.DB
-	client   chain.Client
-	cfg      *config.Config
-	sys      *sysconf.Store    // 动态配置（确认阈值热更新）
-	notifier notify.Notifier  // 告警外发
-	mu       sync.RWMutex
+	db        *gorm.DB
+	client    chain.Client
+	cfg       *config.Config
+	sys       *sysconf.Store  // dynamic config (hot-reloadable confirmation thresholds)
+	notifier  notify.Notifier // alert delivery
+	mu        sync.RWMutex
 	callbacks map[string][]Callback // bizType -> callbacks
 }
 
-// New 构造
+// New constructs a gateway.
 func New(db *gorm.DB, client chain.Client, cfg *config.Config, sys *sysconf.Store, notifier notify.Notifier) *Gateway {
 	if notifier == nil {
 		notifier = notify.LoggerNotifier{}
@@ -45,7 +46,7 @@ func New(db *gorm.DB, client chain.Client, cfg *config.Config, sys *sysconf.Stor
 	return &Gateway{db: db, client: client, cfg: cfg, sys: sys, notifier: notifier, callbacks: map[string][]Callback{}}
 }
 
-// RegisterCallback 注册业务状态回调（同 bizType 支持多个，按注册顺序执行）
+// RegisterCallback registers a business status callback (multiple allowed per bizType, executed in registration order).
 func (g *Gateway) RegisterCallback(bizType string, cb Callback) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -68,9 +69,9 @@ func (g *Gateway) fireCallbacks(bizType string, bizID int64, status, errMsg stri
 	}
 }
 
-// ---- 交易提交（按业务类型） ----
+// ---- transaction submission (by business type) ----
 
-// SubmitWithdraw 提现上链（CEX热钱包 → 用户目标地址）
+// SubmitWithdraw submits a withdrawal on-chain (CEX hot wallet → user target address)
 func (g *Gateway) SubmitWithdraw(bizID int64, to string, amountRaw *big.Int) (int64, error) {
 	from := lower(g.cfg.Chain.HotWalletAddress)
 	submit := func() (string, error) {
@@ -79,7 +80,7 @@ func (g *Gateway) SubmitWithdraw(bizID int64, to string, amountRaw *big.Int) (in
 	return g.submit(model.BizTypeWithdraw, bizID, from, to, "ERC20.transfer "+amountRaw.String(), submit)
 }
 
-// SubmitStableTransfer 稳定币结算转账（稳定币专户 → 收款地址）
+// SubmitStableTransfer submits a stablecoin settlement transfer (stablecoin dedicated account → receiving address)
 func (g *Gateway) SubmitStableTransfer(bizID int64, to string, amountRaw *big.Int) (int64, error) {
 	from := lower(g.cfg.Chain.StableWalletAddress)
 	submit := func() (string, error) {
@@ -88,7 +89,7 @@ func (g *Gateway) SubmitStableTransfer(bizID int64, to string, amountRaw *big.In
 	return g.submit(model.BizTypeStableTransfer, bizID, from, to, "ERC20.transfer "+amountRaw.String(), submit)
 }
 
-// SubmitRwaMint RWA凭证铸造（Mint ERC721 → 投资人地址）
+// SubmitRwaMint mints an RWA certificate (Mint ERC721 → investor address)
 func (g *Gateway) SubmitRwaMint(bizID int64, to string, tokenID *big.Int) (int64, error) {
 	from := lower(g.cfg.Chain.StableWalletAddress)
 	submit := func() (string, error) {
@@ -97,7 +98,7 @@ func (g *Gateway) SubmitRwaMint(bizID int64, to string, tokenID *big.Int) (int64
 	return g.submit(model.BizTypeRwaMint, bizID, from, to, "ERC721.mint tokenId="+tokenID.String(), submit)
 }
 
-// SubmitRwaBurn RWA凭证销毁（赎回兑付结清）
+// SubmitRwaBurn burns an RWA certificate (redemption fully settled)
 func (g *Gateway) SubmitRwaBurn(bizID int64, tokenID *big.Int) (int64, error) {
 	from := lower(g.cfg.Chain.StableWalletAddress)
 	submit := func() (string, error) {
@@ -106,7 +107,7 @@ func (g *Gateway) SubmitRwaBurn(bizID int64, tokenID *big.Int) (int64, error) {
 	return g.submit(model.BizTypeRwaBurn, bizID, from, lower(g.cfg.Chain.Contracts.RWANFT), "ERC721.burn tokenId="+tokenID.String(), submit)
 }
 
-// submit 统一提交：先落状态机记录，再广播；广播失败即时回调
+// submit performs a unified submission: persist the state-machine record first, then broadcast; fires callbacks immediately on broadcast failure
 func (g *Gateway) submit(bizType string, bizID int64, from, to, rawInput string, submitFn func() (string, error)) (int64, error) {
 	rec := model.ChainBroadcastTx{
 		BizType:     bizType,
@@ -124,7 +125,7 @@ func (g *Gateway) submit(bizType string, bizID int64, from, to, rawInput string,
 	if err := g.db.Create(&rec).Error; err != nil {
 		return 0, err
 	}
-	// RPC 不稳定容错：指数退避重试（3次：200ms/400ms/800ms），全部失败才判 FAILED
+	// fault tolerance for unstable RPC: exponential backoff retry (3 attempts: 200ms/400ms/800ms); only mark FAILED when all fail
 	var txHash string
 	err := resilience.Do(3, 200*time.Millisecond, func() error {
 		var serr error
@@ -132,7 +133,7 @@ func (g *Gateway) submit(bizType string, bizID int64, from, to, rawInput string,
 		return serr
 	})
 	if err != nil {
-		// 广播失败：状态置失败并回调业务（如解冻提现余额）
+		// broadcast failure: mark status failed and fire the business callback (e.g. unfreeze the withdrawal balance)
 		g.db.Model(&model.ChainBroadcastTx{}).Where("id = ?", rec.ID).
 			Updates(map[string]interface{}{
 				"tx_status":   model.TxStatusFailed,
@@ -152,9 +153,10 @@ func (g *Gateway) submit(bizType string, bizID int64, from, to, rawInput string,
 	return rec.ID, nil
 }
 
-// SyncStatus 状态机推进（索引器每轮调用）：
-//   BROADCASTED →(确认数达标) CONFIRMED →(最终确认数) FINAL
-//   回执执行失败 → FAILED
+// SyncStatus advances the state machine (called by the indexer each round):
+//
+//	BROADCASTED →(confirmation threshold met) CONFIRMED →(final threshold) FINAL
+//	receipt execution failure → FAILED
 func (g *Gateway) SyncStatus(ctx context.Context, latestHeight uint64) error {
 	var txs []model.ChainBroadcastTx
 	if err := g.db.Where("tx_status IN ?", []string{model.TxStatusBroadcasted, model.TxStatusConfirmed}).Find(&txs).Error; err != nil {
@@ -162,15 +164,15 @@ func (g *Gateway) SyncStatus(ctx context.Context, latestHeight uint64) error {
 	}
 	for _, t := range txs {
 		if t.TxHash == "" {
-			continue // 尚未获得交易哈希（提交中断）
+			continue // tx hash not yet obtained (submission interrupted)
 		}
 		receipt, found, err := g.client.TxReceipt(ctx, t.TxHash)
 		if err != nil || !found {
-			continue // 未打包或查询异常：等待下一轮/超时扫描
+			continue // not mined or query error: wait for next round/timeout scan
 		}
 		if receipt.Status == 0 {
-			// 链上执行失败（out of gas / 合约revert）
-			g.markFailed(t, "链上执行失败(receipt status=0)")
+			// on-chain execution failure (out of gas / contract revert)
+			g.markFailed(t, "on-chain execution failed (receipt status=0)")
 			continue
 		}
 		confirms := int64(latestHeight) - int64(receipt.BlockNumber) + 1
@@ -181,11 +183,11 @@ func (g *Gateway) SyncStatus(ctx context.Context, latestHeight uint64) error {
 		confirmThreshold := g.sys.Int64(sysconf.KeyConfirmThreshold, int64(g.cfg.Chain.ConfirmThreshold))
 		switch {
 		case confirms >= finalThreshold && t.TxStatus != model.TxStatusFinal:
-			// 最终不可逆
+			// final and irreversible
 			g.db.Model(&model.ChainBroadcastTx{}).Where("id = ?", t.ID).
 				Updates(map[string]interface{}{"tx_status": model.TxStatusFinal, "update_time": gorm.Expr("now()")})
 		case confirms >= confirmThreshold && t.TxStatus == model.TxStatusBroadcasted:
-			// 达到入账确认阈值：CONFIRMED + 业务回调
+			// reached the crediting confirmation threshold: CONFIRMED + business callback
 			if err := g.db.Model(&model.ChainBroadcastTx{}).Where("id = ? AND tx_status = ?", t.ID, model.TxStatusBroadcasted).
 				Updates(map[string]interface{}{"tx_status": model.TxStatusConfirmed, "update_time": gorm.Expr("now()")}).Error; err == nil {
 				log.Printf("[gateway] tx confirmed biz=%s bizID=%d tx=%s confirms=%d", t.BizType, t.BizID, t.TxHash, confirms)
@@ -196,7 +198,7 @@ func (g *Gateway) SyncStatus(ctx context.Context, latestHeight uint64) error {
 	return nil
 }
 
-// markFailed 交易失败处理
+// markFailed handles a failed transaction.
 func (g *Gateway) markFailed(t model.ChainBroadcastTx, reason string) {
 	err := g.db.Model(&model.ChainBroadcastTx{}).Where("id = ? AND tx_status IN ?", t.ID,
 		[]string{model.TxStatusBroadcasted, model.TxStatusConfirmed}).
@@ -211,7 +213,7 @@ func (g *Gateway) markFailed(t model.ChainBroadcastTx, reason string) {
 	}
 }
 
-// ScanTimeout pending超时扫描（定时任务）：超时告警 + 人工决策（重发/撤销）
+// ScanTimeout scans for pending timeouts (cron job): timeout alerts + manual decision (resend/cancel)
 func (g *Gateway) ScanTimeout(timeout time.Duration) error {
 	deadline := time.Now().Add(-timeout)
 	var txs []model.ChainBroadcastTx
@@ -222,16 +224,16 @@ func (g *Gateway) ScanTimeout(timeout time.Duration) error {
 		err := g.db.Model(&model.ChainBroadcastTx{}).Where("id = ? AND tx_status = ?", t.ID, model.TxStatusBroadcasted).
 			Updates(map[string]interface{}{"tx_status": model.TxStatusPendingTimeout, "update_time": gorm.Expr("now()")}).Error
 		if err == nil {
-			log.Printf("[gateway][告警] tx pending超时 biz=%s bizID=%d tx=%s", t.BizType, t.BizID, t.TxHash)
-			g.notifier.Notify("交易Pending超时",
-				"业务类型="+t.BizType+" 单据#"+fmtInt(t.BizID)+" tx="+t.TxHash+"，资金保持冻结，请人工决策重发或撤销")
-			g.fireCallbacks(t.BizType, t.BizID, model.TxStatusPendingTimeout, "pending超时")
+			log.Printf("[gateway][alert] tx pending timeout biz=%s bizID=%d tx=%s", t.BizType, t.BizID, t.TxHash)
+			g.notifier.Notify("Transaction pending timeout",
+				"bizType="+t.BizType+" document#"+fmtInt(t.BizID)+" tx="+t.TxHash+", funds remain frozen, manual decision required to resend or cancel")
+			g.fireCallbacks(t.BizType, t.BizID, model.TxStatusPendingTimeout, "pending timeout")
 		}
 	}
 	return nil
 }
 
-// FindByTxHash 按交易哈希查询（事件校验用）
+// FindByTxHash looks up a record by transaction hash (used for event validation).
 func (g *Gateway) FindByTxHash(txHash string) (*model.ChainBroadcastTx, error) {
 	var t model.ChainBroadcastTx
 	err := g.db.Where("tx_hash = ?", txHash).First(&t).Error

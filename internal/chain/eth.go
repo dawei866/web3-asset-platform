@@ -17,31 +17,31 @@ import (
 	"web3-asset-platform/internal/config"
 )
 
-// 标准合约方法 ABI（pack/unpack 使用）
+// Standard contract method ABIs (used for pack/unpack)
 const (
 	erc20ABIJSON = `[{"inputs":[{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"amount","type":"uint256"}],"name":"transfer","outputs":[{"internalType":"bool","name":"","type":"bool"}],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"address","name":"account","type":"address"}],"name":"balanceOf","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},{"name":"totalSupply","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}]`
 
-	// RWA NFT 合约需实现 mint(address,uint256)/burn(uint256)（第三方已部署合约）
+	// The RWA NFT contract must implement mint(address,uint256)/burn(uint256) (third-party deployed contract)
 	nftABIJSON = `[{"inputs":[{"internalType":"address","name":"to","type":"address"},{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"mint","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"burn","outputs":[],"stateMutability":"nonpayable","type":"function"},{"inputs":[{"internalType":"uint256","name":"tokenId","type":"uint256"}],"name":"ownerOf","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"},{"name":"totalSupply","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"}]`
 )
 
-// EthClient 真实以太坊 RPC 实现（如 Sepolia 测试网）
+// EthClient is the real Ethereum RPC implementation (e.g. the Sepolia testnet).
 type EthClient struct {
-	client    *ethclient.Client
-	chainID   int64
-	key       *ecdsa.PrivateKey
-	fromAddr  common.Address
-	gasLimit  uint64
-	gasPrice  *big.Int
-	erc20ABI  abi.ABI
-	nftABI    abi.ABI
+	client   *ethclient.Client
+	chainID  int64
+	key      *ecdsa.PrivateKey
+	fromAddr common.Address
+	gasLimit uint64
+	gasPrice *big.Int
+	erc20ABI abi.ABI
+	nftABI   abi.ABI
 }
 
-// NewEthClient 连接真实 RPC 节点
+// NewEthClient connects to a real RPC node.
 func NewEthClient(cfg *config.Config) (*EthClient, error) {
 	client, err := ethclient.Dial(cfg.Chain.RpcURL)
 	if err != nil {
-		return nil, fmt.Errorf("连接RPC节点失败: %w", err)
+		return nil, fmt.Errorf("failed to connect to RPC node: %w", err)
 	}
 	erc20Parsed, err := abi.JSON(strings.NewReader(erc20ABIJSON))
 	if err != nil {
@@ -63,11 +63,11 @@ func NewEthClient(cfg *config.Config) (*EthClient, error) {
 			ec.gasPrice = p
 		}
 	}
-	// 签名私钥（广播类交易必需）
+	// Signing private key (required for broadcasting transactions)
 	if cfg.Chain.OperatorPrivateKey != "" {
 		key, err := crypto.HexToECDSA(strings.TrimPrefix(cfg.Chain.OperatorPrivateKey, "0x"))
 		if err != nil {
-			return nil, fmt.Errorf("解析私钥失败: %w", err)
+			return nil, fmt.Errorf("failed to parse private key: %w", err)
 		}
 		ec.key = key
 		ec.fromAddr = crypto.PubkeyToAddress(key.PublicKey)
@@ -75,7 +75,7 @@ func NewEthClient(cfg *config.Config) (*EthClient, error) {
 	return ec, nil
 }
 
-// ChainID 链ID（以RPC返回为准，容错返回配置值）
+// ChainID returns the chain ID (prefers the RPC response; falls back to the configured value on error).
 func (e *EthClient) ChainID(ctx context.Context) (int64, error) {
 	id, err := e.client.ChainID(ctx)
 	if err != nil {
@@ -227,10 +227,10 @@ func (e *EthClient) SubmitBurnNFT(ctx context.Context, contract string, tokenID 
 	return e.sendContractTx(ctx, contract, data)
 }
 
-// sendContractTx 组装/签名/广播合约调用交易，返回交易哈希
+// sendContractTx assembles/signs/broadcasts a contract call transaction and returns the transaction hash.
 func (e *EthClient) sendContractTx(ctx context.Context, contract string, data []byte) (string, error) {
 	if e.key == nil {
-		return "", fmt.Errorf("eth driver: 未配置 operator_private_key，无法签名交易")
+		return "", fmt.Errorf("eth driver: operator_private_key not configured, cannot sign transactions")
 	}
 	nonce, err := e.client.PendingNonceAt(ctx, e.fromAddr)
 	if err != nil {
@@ -253,11 +253,11 @@ func (e *EthClient) sendContractTx(ctx context.Context, contract string, data []
 		return "", err
 	}
 	h := signed.Hash().Hex()
-	// 统一小写
+	// normalize to lowercase
 	return strings.ToLower(h), nil
 }
 
-// ---- 辅助 ----
+// ---- helpers ----
 
 func topicsToStrings(topics []common.Hash) []string {
 	out := make([]string, 0, len(topics))

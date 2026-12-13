@@ -1,8 +1,8 @@
-// Package service 业务服务层。
-// ledger.go 资金台账核心（金融级规则）：
-//   - 每笔资金变动生成唯一流水（只插入，禁止修改/删除历史）
-//   - 变动前余额/变动后余额 全量记录，错账一律冲红抵消
-//   - 并发安全：余额行锁（SELECT FOR UPDATE）保证不超扣
+// Package service is the business service layer.
+// ledger.go implements the fund ledger core (financial-grade rules):
+//   - every fund movement generates a unique flow record (insert-only; modifying/deleting history is forbidden)
+//   - pre/post balances are fully recorded; erroneous entries are always offset by reversal entries
+//   - concurrency-safe: balance row locks (SELECT FOR UPDATE) guarantee no over-debiting
 package service
 
 import (
@@ -20,15 +20,15 @@ import (
 
 var zero = decimal.Zero
 
-// LedgerService 资金台账中心
+// LedgerService is the fund ledger center.
 type LedgerService struct {
 	db *gorm.DB
 }
 
-// NewLedgerService 构造
+// NewLedgerService constructs the service.
 func NewLedgerService(db *gorm.DB) *LedgerService { return &LedgerService{db: db} }
 
-// FlowParam 记账参数（Amount 一律传正数，方向由 FlowType 决定）
+// FlowParam carries booking parameters (Amount must always be positive; direction is decided by FlowType).
 type FlowParam struct {
 	AccountID   int64
 	AssetSymbol string
@@ -40,7 +40,7 @@ type FlowParam struct {
 	Remark      string
 }
 
-// lockBalance 行锁余额记录；不存在则初始化为0
+// lockBalance locks the balance row; initializes it to 0 when missing.
 func (s *LedgerService) lockBalance(tx *gorm.DB, accountID int64, symbol string) (*model.AccountBalance, error) {
 	var bal model.AccountBalance
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -52,11 +52,11 @@ func (s *LedgerService) lockBalance(tx *gorm.DB, accountID int64, symbol string)
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	// 初始化余额行（并发下唯一约束兜底）
+	// initialize the balance row (unique constraint as concurrency fallback)
 	init := model.AccountBalance{
-		AccountID:    accountID,
-		AssetSymbol:  symbol,
-		TotalBalance: zero,
+		AccountID:     accountID,
+		AssetSymbol:   symbol,
+		TotalBalance:  zero,
 		FrozenBalance: zero,
 	}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&init).Error; err != nil {
@@ -70,9 +70,11 @@ func (s *LedgerService) lockBalance(tx *gorm.DB, accountID int64, symbol string)
 	return &bal, nil
 }
 
-// insertFlow 写入资金流水（金融审计要求：只插入）
-//   pre/post 以 total_balance 为准：余额类流水 post = pre + signedAmount；
-//   冻结类流水（FREEZE/UNFREEZE）不动 total，post = pre，保证前后流水链式连续可审计
+// insertFlow writes a fund flow record (financial audit requirement: insert-only).
+//
+//	pre/post are based on total_balance: balance-type flows have post = pre + signedAmount;
+//	freeze-type flows (FREEZE/UNFREEZE) leave total unchanged, post = pre, keeping the flow chain
+//	continuous and auditable before/after
 func (s *LedgerService) insertFlow(tx *gorm.DB, bal *model.AccountBalance, p FlowParam, signedAmount, postTotal decimal.Decimal) error {
 	flow := model.FundFlow{
 		FlowNo:      u.GenFlowNo(),
@@ -90,10 +92,10 @@ func (s *LedgerService) insertFlow(tx *gorm.DB, bal *model.AccountBalance, p Flo
 	return tx.Create(&flow).Error
 }
 
-// Credit 入账：total += amount（充值/凭证入账/调账回补）
+// Credit credits an account: total += amount (deposits/certificate crediting/adjustment top-up)
 func (s *LedgerService) Credit(tx *gorm.DB, p FlowParam) error {
 	if p.Amount.Sign() <= 0 {
-		return e.New(e.CodeParamError, "入账金额必须大于0")
+		return e.New(e.CodeParamError, "Credit amount must be greater than 0")
 	}
 	bal, err := s.lockBalance(tx, p.AccountID, p.AssetSymbol)
 	if err != nil {
@@ -106,14 +108,14 @@ func (s *LedgerService) Credit(tx *gorm.DB, p FlowParam) error {
 	return tx.Model(&model.AccountBalance{}).Where("id = ?", bal.ID).
 		Updates(map[string]interface{}{
 			"total_balance": newTotal,
-			"update_time":  gorm.Expr("now()"),
+			"update_time":   gorm.Expr("now()"),
 		}).Error
 }
 
-// Debit 出账：total -= amount（要求可用余额充足）
+// Debit debits an account: total -= amount (requires sufficient available balance)
 func (s *LedgerService) Debit(tx *gorm.DB, p FlowParam) error {
 	if p.Amount.Sign() <= 0 {
-		return e.New(e.CodeParamError, "扣减金额必须大于0")
+		return e.New(e.CodeParamError, "Debit amount must be greater than 0")
 	}
 	bal, err := s.lockBalance(tx, p.AccountID, p.AssetSymbol)
 	if err != nil {
@@ -121,7 +123,7 @@ func (s *LedgerService) Debit(tx *gorm.DB, p FlowParam) error {
 	}
 	available := bal.TotalBalance.Sub(bal.FrozenBalance)
 	if available.Cmp(p.Amount) < 0 {
-		return e.New(e.CodeRiskRejected, fmt.Sprintf("可用余额不足: available=%s need=%s", available.String(), p.Amount.String()))
+		return e.New(e.CodeRiskRejected, fmt.Sprintf("Insufficient available balance: available=%s need=%s", available.String(), p.Amount.String()))
 	}
 	newTotal := bal.TotalBalance.Sub(p.Amount)
 	if err := s.insertFlow(tx, bal, p, p.Amount.Neg(), newTotal); err != nil {
@@ -130,14 +132,14 @@ func (s *LedgerService) Debit(tx *gorm.DB, p FlowParam) error {
 	return tx.Model(&model.AccountBalance{}).Where("id = ?", bal.ID).
 		Updates(map[string]interface{}{
 			"total_balance": newTotal,
-			"update_time":  gorm.Expr("now()"),
+			"update_time":   gorm.Expr("now()"),
 		}).Error
 }
 
-// Freeze 冻结预扣：frozen += amount（提现广播前资金锁，可用余额减少）
+// Freeze freezes funds upfront: frozen += amount (fund lock before withdrawal broadcast, reduces available balance)
 func (s *LedgerService) Freeze(tx *gorm.DB, p FlowParam) error {
 	if p.Amount.Sign() <= 0 {
-		return e.New(e.CodeParamError, "冻结金额必须大于0")
+		return e.New(e.CodeParamError, "Freeze amount must be greater than 0")
 	}
 	bal, err := s.lockBalance(tx, p.AccountID, p.AssetSymbol)
 	if err != nil {
@@ -145,7 +147,7 @@ func (s *LedgerService) Freeze(tx *gorm.DB, p FlowParam) error {
 	}
 	available := bal.TotalBalance.Sub(bal.FrozenBalance)
 	if available.Cmp(p.Amount) < 0 {
-		return e.New(e.CodeRiskRejected, "可用余额不足，无法冻结")
+		return e.New(e.CodeRiskRejected, "Insufficient available balance to freeze")
 	}
 	newFrozen := bal.FrozenBalance.Add(p.Amount)
 	if err := s.insertFlow(tx, bal, p, p.Amount, bal.TotalBalance); err != nil {
@@ -158,17 +160,17 @@ func (s *LedgerService) Freeze(tx *gorm.DB, p FlowParam) error {
 		}).Error
 }
 
-// Unfreeze 解冻：frozen -= amount（链交易失败自动回退用户余额）
+// Unfreeze unfreezes funds: frozen -= amount (automatically restores the user balance when a chain transaction fails)
 func (s *LedgerService) Unfreeze(tx *gorm.DB, p FlowParam) error {
 	if p.Amount.Sign() <= 0 {
-		return e.New(e.CodeParamError, "解冻金额必须大于0")
+		return e.New(e.CodeParamError, "Unfreeze amount must be greater than 0")
 	}
 	bal, err := s.lockBalance(tx, p.AccountID, p.AssetSymbol)
 	if err != nil {
 		return err
 	}
 	if bal.FrozenBalance.Cmp(p.Amount) < 0 {
-		return e.New(e.CodeInternal, "冻结余额不足，无法解冻")
+		return e.New(e.CodeInternal, "Insufficient frozen balance to unfreeze")
 	}
 	newFrozen := bal.FrozenBalance.Sub(p.Amount)
 	if err := s.insertFlow(tx, bal, p, p.Amount.Neg(), bal.TotalBalance); err != nil {
@@ -181,17 +183,17 @@ func (s *LedgerService) Unfreeze(tx *gorm.DB, p FlowParam) error {
 		}).Error
 }
 
-// DebitFrozen 扣减冻结（提现链上成功后正式扣款）：frozen -= amount 且 total -= amount
+// DebitFrozen debits frozen funds (official deduction after a withdrawal succeeds on-chain): frozen -= amount and total -= amount
 func (s *LedgerService) DebitFrozen(tx *gorm.DB, p FlowParam) error {
 	if p.Amount.Sign() <= 0 {
-		return e.New(e.CodeParamError, "扣减金额必须大于0")
+		return e.New(e.CodeParamError, "Debit amount must be greater than 0")
 	}
 	bal, err := s.lockBalance(tx, p.AccountID, p.AssetSymbol)
 	if err != nil {
 		return err
 	}
 	if bal.FrozenBalance.Cmp(p.Amount) < 0 {
-		return e.New(e.CodeInternal, "冻结余额不足，无法扣减")
+		return e.New(e.CodeInternal, "Insufficient frozen balance to debit")
 	}
 	newTotal := bal.TotalBalance.Sub(p.Amount)
 	newFrozen := bal.FrozenBalance.Sub(p.Amount)
@@ -206,12 +208,13 @@ func (s *LedgerService) DebitFrozen(tx *gorm.DB, p FlowParam) error {
 		}).Error
 }
 
-// Reverse 冲红：对原流水做反向记账（金融规则：错账不修改历史，只新增反向流水抵消）
-//   - 余额类流水（充值/提现/结算/凭证）：恢复 total
-//   - 冻结类流水（冻结/解冻）：恢复 frozen
+// Reverse creates a reversal entry against the original flow (financial rule: erroneous entries never modify history;
+// a new reverse flow is added to offset them).
+//   - balance-type flows (deposit/withdrawal/settlement/certificate): restore total
+//   - freeze-type flows (freeze/unfreeze): restore frozen
 func (s *LedgerService) Reverse(tx *gorm.DB, orig *model.FundFlow, bizType string, bizID int64, remark string) error {
 	if orig.FlowType == model.FlowTypeRedRollback {
-		return e.New(e.CodeStatusInvalid, "冲红流水不允许再次冲红")
+		return e.New(e.CodeStatusInvalid, "A reversal flow cannot be reversed again")
 	}
 	bal, err := s.lockBalance(tx, orig.AccountID, orig.AssetSymbol)
 	if err != nil {
@@ -225,23 +228,23 @@ func (s *LedgerService) Reverse(tx *gorm.DB, orig *model.FundFlow, bizType strin
 		BizType:     bizType,
 		BizID:       bizID,
 		TxHash:      orig.TxHash,
-		Remark:      "冲红原流水#" + orig.FlowNo + " " + remark,
+		Remark:      "reversal of flow #" + orig.FlowNo + " " + remark,
 	}
 	updates := map[string]interface{}{"update_time": gorm.Expr("now()")}
 	postTotal := bal.TotalBalance
 	switch orig.FlowType {
 	case model.FlowTypeFreeze, model.FlowTypeUnfreeze:
-		// 冻结类：frozen_delta 取反（total 不变）
-		newFrozen := bal.FrozenBalance.Add(orig.Amount.Neg()) // 原冻结+amt → -amt；原解冻-amt → +amt
+		// freeze-type: negate frozen_delta (total unchanged)
+		newFrozen := bal.FrozenBalance.Add(orig.Amount.Neg()) // original freeze+amt → -amt; original unfreeze-amt → +amt
 		if newFrozen.Sign() < 0 {
-			return e.New(e.CodeInternal, "冲红后冻结余额为负，禁止操作")
+			return e.New(e.CodeInternal, "Reversal would leave the frozen balance negative, operation forbidden")
 		}
 		updates["frozen_balance"] = newFrozen
 	default:
-		// 余额类：total_delta 取反（amount 自带符号）
+		// balance-type: negate total_delta (amount carries the sign)
 		newTotal := bal.TotalBalance.Add(orig.Amount.Neg())
 		if newTotal.Sign() < 0 {
-			return e.New(e.CodeInternal, "冲红后总余额为负，禁止操作")
+			return e.New(e.CodeInternal, "Reversal would leave the total balance negative, operation forbidden")
 		}
 		updates["total_balance"] = newTotal
 		postTotal = newTotal
@@ -252,7 +255,7 @@ func (s *LedgerService) Reverse(tx *gorm.DB, orig *model.FundFlow, bizType strin
 	return tx.Model(&model.AccountBalance{}).Where("id = ?", bal.ID).Updates(updates).Error
 }
 
-// GetBalance 查询账户余额（含可用余额生成列）
+// GetBalance queries an account balance (including the available-balance generated column)
 func (s *LedgerService) GetBalance(accountID int64, symbol string) (*model.AccountBalance, error) {
 	var bal model.AccountBalance
 	err := s.db.Where("account_id = ? AND asset_symbol = ?", accountID, symbol).First(&bal).Error
@@ -268,14 +271,14 @@ func (s *LedgerService) GetBalance(accountID int64, symbol string) (*model.Accou
 	return &bal, err
 }
 
-// ListBalances 查询账户全部资产余额
+// ListBalances queries all asset balances of an account.
 func (s *LedgerService) ListBalances(accountID int64) ([]model.AccountBalance, error) {
 	var list []model.AccountBalance
 	err := s.db.Where("account_id = ?", accountID).Find(&list).Error
 	return list, err
 }
 
-// ListFlows 资金流水查询（分页，只读）
+// ListFlows queries fund flows (paginated, read-only).
 func (s *LedgerService) ListFlows(accountID int64, pageNum, pageSize int) (int64, []model.FundFlow, error) {
 	q := s.db.Model(&model.FundFlow{})
 	if accountID > 0 {
@@ -290,7 +293,7 @@ func (s *LedgerService) ListFlows(accountID int64, pageNum, pageSize int) (int64
 	return total, list, err
 }
 
-// SumUserBalances 用户负债总和（对账用：CEX托管钱包对账维度）
+// SumUserBalances sums user liabilities (reconciliation dimension: CEX custody wallet)
 func (s *LedgerService) SumUserBalances(symbol string) (decimal.Decimal, error) {
 	var res *decimal.Decimal
 	err := s.db.Model(&model.AccountBalance{}).
@@ -304,7 +307,7 @@ func (s *LedgerService) SumUserBalances(symbol string) (decimal.Decimal, error) 
 	return *res, nil
 }
 
-// SumAccountBalances 指定账户类型的余额总和（对账用）
+// SumAccountBalances sums balances of a given account type (used for reconciliation)
 func (s *LedgerService) SumAccountBalances(symbol, accountType string) (decimal.Decimal, error) {
 	var res *decimal.Decimal
 	err := s.db.Model(&model.AccountBalance{}).
@@ -318,7 +321,7 @@ func (s *LedgerService) SumAccountBalances(symbol, accountType string) (decimal.
 	return *res, nil
 }
 
-// SumAssetBalances 全部账户某资产余额总和（RWA对账维度：台账凭证份额）
+// SumAssetBalances sums an asset across all accounts (RWA reconciliation dimension: ledger certificate shares)
 func (s *LedgerService) SumAssetBalances(symbol string) (decimal.Decimal, error) {
 	var res *decimal.Decimal
 	err := s.db.Model(&model.AccountBalance{}).
@@ -331,7 +334,7 @@ func (s *LedgerService) SumAssetBalances(symbol string) (decimal.Decimal, error)
 	return *res, nil
 }
 
-// SnapshotAll 为所有余额生成当日快照（幂等：当日重复执行则覆盖为最新值）
+// SnapshotAll generates the daily snapshot for all balances (idempotent: re-running on the same day overwrites with the latest values)
 func (s *LedgerService) SnapshotAll(date string) (int, error) {
 	var balances []model.AccountBalance
 	if err := s.db.Find(&balances).Error; err != nil {
@@ -347,7 +350,7 @@ func (s *LedgerService) SnapshotAll(date string) (int, error) {
 			FrozenBalance: b.FrozenBalance,
 		}
 		err := s.db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "snapshot_date"}, {Name: "account_id"}, {Name: "asset_symbol"}},
+			Columns: []clause.Column{{Name: "snapshot_date"}, {Name: "account_id"}, {Name: "asset_symbol"}},
 			DoUpdates: clause.Assignments(map[string]interface{}{
 				"total_balance":  b.TotalBalance,
 				"frozen_balance": b.FrozenBalance,
@@ -361,5 +364,5 @@ func (s *LedgerService) SnapshotAll(date string) (int, error) {
 	return n, nil
 }
 
-// DB 暴露底层db（仅同层服务使用）
+// DB exposes the underlying db (used only by services in the same layer)
 func (s *LedgerService) DB() *gorm.DB { return s.db }

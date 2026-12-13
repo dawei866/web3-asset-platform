@@ -1,7 +1,7 @@
-// 链上部署工具：genkey 生成 operator 测试钱包；deploy 自动部署两个测试合约到 Sepolia
-// 用法：
-//   deploy genkey                          # 生成钱包（输出私钥与地址）
-//   OPERATOR_KEY=0x.. RPC_URL=... deploy   # 部署 TestUSDC/TestRwaNFT，输出合约地址
+// On-chain deployment tool: genkey generates an operator test wallet; deploy deploys the two test contracts to Sepolia
+// Usage:
+//   deploy genkey                          # generate a wallet (prints the private key and address)
+//   OPERATOR_KEY=0x.. RPC_URL=... deploy   # deploy TestUSDC/TestRwaNFT, prints contract addresses
 package main
 
 import (
@@ -30,16 +30,16 @@ func main() {
 		genKey()
 	case "deploy":
 		if err := deploy(); err != nil {
-			fmt.Fprintf(os.Stderr, "部署失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "deploy failed: %v\n", err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Println("用法: deploy genkey | deploy")
+		fmt.Println("usage: deploy genkey | deploy")
 		os.Exit(1)
 	}
 }
 
-// genKey 生成 secp256k1 测试钱包
+// genKey generates a secp256k1 test wallet
 func genKey() {
 	key, err := crypto.GenerateKey()
 	if err != nil {
@@ -49,16 +49,16 @@ func genKey() {
 		hex.EncodeToString(crypto.FromECDSA(key)), crypto.PubkeyToAddress(key.PublicKey).Hex())
 }
 
-// deploy 部署两个测试合约（按序广播，等待回执）
+// deploy deploys the two test contracts (broadcast in order, wait for receipts)
 func deploy() error {
 	pk := strings.TrimPrefix(os.Getenv("OPERATOR_KEY"), "0x")
 	rpc := os.Getenv("RPC_URL")
 	binDir := os.Getenv("BIN_DIR")
 	if binDir == "" {
-		binDir = "localchain/build" // 默认：仓库根下 localchain/compile.js 的产物目录
+		binDir = "localchain/build" // default: output dir of localchain/compile.js at the repo root
 	}
 	if pk == "" || rpc == "" {
-		return fmt.Errorf("需要环境变量 OPERATOR_KEY 与 RPC_URL")
+		return fmt.Errorf("environment variables OPERATOR_KEY and RPC_URL are required")
 	}
 	key, err := crypto.HexToECDSA(pk)
 	if err != nil {
@@ -68,7 +68,7 @@ func deploy() error {
 	ctx := context.Background()
 	client, err := ethclient.DialContext(ctx, rpc)
 	if err != nil {
-		return fmt.Errorf("连接RPC失败: %w", err)
+		return fmt.Errorf("failed to connect to RPC: %w", err)
 	}
 	defer client.Close()
 	chainID, err := client.ChainID(ctx)
@@ -79,12 +79,12 @@ func deploy() error {
 	if err != nil {
 		return err
 	}
-	gasPrice := big.NewInt(2_000_000_000) // 2 gwei（Sepolia 现行远高于底价，确保快速打包）
+	gasPrice := big.NewInt(2_000_000_000) // 2 gwei (well above the current Sepolia floor to ensure fast inclusion)
 
 	for _, name := range []string{"TestUSDC", "TestRwaNFT"} {
 		code, err := os.ReadFile(binDir + "\\" + name + ".bin")
 		if err != nil {
-			return fmt.Errorf("读取 %s 字节码失败: %w", name, err)
+			return fmt.Errorf("failed to read bytecode for %s: %w", name, err)
 		}
 		data := common.Hex2Bytes(strings.TrimPrefix(strings.TrimSpace(string(code)), "0x"))
 		tx := types.NewContractCreation(nonce, big.NewInt(0), 3_000_000, gasPrice, data)
@@ -93,20 +93,20 @@ func deploy() error {
 			return err
 		}
 		if err := client.SendTransaction(ctx, signed); err != nil {
-			return fmt.Errorf("广播 %s 失败: %w", name, err)
+			return fmt.Errorf("failed to broadcast %s: %w", name, err)
 		}
-		fmt.Printf("[%s] 已广播 tx=%s 等待打包...\n", name, signed.Hash().Hex())
+		fmt.Printf("[%s] broadcast tx=%s, waiting for inclusion...\n", name, signed.Hash().Hex())
 		addr, err := waitMined(ctx, client, signed.Hash())
 		if err != nil {
 			return err
 		}
-		fmt.Printf("[%s] 部署成功 address=%s\n", name, addr.Hex())
+		fmt.Printf("[%s] deployed address=%s\n", name, addr.Hex())
 		nonce++
 	}
 	return nil
 }
 
-// waitMined 轮询交易回执（15s 间隔，最长 5 分钟）
+// waitMined polls for the transaction receipt (15s interval, up to 5 minutes)
 func waitMined(ctx context.Context, client *ethclient.Client, hash common.Hash) (common.Address, error) {
 	deadline := time.Now().Add(5 * time.Minute)
 	for time.Now().Before(deadline) {
@@ -118,13 +118,13 @@ func waitMined(ctx context.Context, client *ethclient.Client, hash common.Hash) 
 				return common.Address{}, err
 			}
 			if receipt.Status == 0 {
-				return common.Address{}, fmt.Errorf("交易链上执行失败 tx=%s", hash.Hex())
+				return common.Address{}, fmt.Errorf("transaction failed on-chain tx=%s", hash.Hex())
 			}
 			return receipt.ContractAddress, nil
 		}
-		fmt.Println("  等待区块打包中...")
+		fmt.Println("  waiting for block inclusion...")
 	}
-	return common.Address{}, fmt.Errorf("等待超时 tx=%s", hash.Hex())
+	return common.Address{}, fmt.Errorf("timed out waiting for tx=%s", hash.Hex())
 }
 
-var _ = ethereum.NotFound // 保留依赖引用
+var _ = ethereum.NotFound // keep the dependency reference

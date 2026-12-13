@@ -1,4 +1,4 @@
-// 本地开发链配置：间隔 2s 自动出块（无论有无交易），保证充值确认数可持续推进
+// Local development chain config: auto-mines a block every 2s (with or without transactions) so deposit confirmations keep advancing
 require('@nomicfoundation/hardhat-ethers');
 
 module.exports = {
@@ -10,11 +10,11 @@ module.exports = {
     hardhat: {
       chainId: 31337,
       mining: {
-        auto: true, // 按交易即时出块（interval 空块序列会导致 Hardhat 历史块哈希重建，误触发索引器回滚检测）
+        auto: true, // Mine immediately on each transaction (an interval-based empty-block sequence makes Hardhat rebuild historical block hashes, falsely triggering the indexer's rollback detection)
       },
       accounts: {
         count: 20,
-        defaultBalance: 10000, // 每账户预置 10000 ETH
+        defaultBalance: 10000, // 10000 ETH pre-funded per account
       },
     },
   },

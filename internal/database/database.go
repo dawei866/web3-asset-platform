@@ -14,7 +14,7 @@ import (
 	"web3-asset-platform/internal/config"
 )
 
-// Open 初始化 Gorm 连接
+// Open initializes the GORM connection
 func Open(cfg *config.Config) (*gorm.DB, error) {
 	db, err := gorm.Open(postgres.New(postgres.Config{
 		DSN:                  cfg.Database.DSN,
@@ -23,7 +23,7 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 		Logger: logger.Default.LogMode(logger.Warn),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("连接数据库失败: %w", err)
+		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
@@ -35,11 +35,11 @@ func Open(cfg *config.Config) (*gorm.DB, error) {
 	return db, nil
 }
 
-// EnsureSchema 幂等执行 init.sql 建表
+// EnsureSchema idempotently executes init.sql to create the schema
 func EnsureSchema(db *gorm.DB, sqlFilePath string) error {
 	raw, err := readFile(sqlFilePath)
 	if err != nil {
-		return fmt.Errorf("读取 init.sql 失败: %w", err)
+		return fmt.Errorf("failed to read init.sql: %w", err)
 	}
 	statements := splitSQL(string(raw))
 	for _, stmt := range statements {
@@ -48,14 +48,14 @@ func EnsureSchema(db *gorm.DB, sqlFilePath string) error {
 			continue
 		}
 		if err := db.Exec(stmt).Error; err != nil {
-			return fmt.Errorf("执行DDL失败: %w\nSQL: %.200s", err, stmt)
+			return fmt.Errorf("failed to execute DDL: %w\nSQL: %.200s", err, stmt)
 		}
 	}
 	log.Printf("[db] schema initialized (%d statements)", len(statements))
 	return nil
 }
 
-// splitSQL SQL切分：按分号断句；支持 $$ dollar-quoting（函数体内分号不切断）与 -- 行注释
+// splitSQL splits SQL into statements by semicolons; supports $$ dollar-quoting (semicolons inside function bodies are kept) and -- line comments
 func splitSQL(sqlText string) []string {
 	var out []string
 	var cur strings.Builder
@@ -63,7 +63,7 @@ func splitSQL(sqlText string) []string {
 	i, n := 0, len(sqlText)
 	for i < n {
 		c := sqlText[i]
-		// 行注释：跳到行尾（保留换行符）
+		// line comment: skip to end of line (keep the newline)
 		if !inDollar && c == '-' && i+1 < n && sqlText[i+1] == '-' {
 			j := strings.IndexByte(sqlText[i:], '\n')
 			if j == -1 {
@@ -72,14 +72,14 @@ func splitSQL(sqlText string) []string {
 			i += j
 			continue
 		}
-		// dollar-quote 开关
+		// dollar-quote toggle
 		if c == '$' && i+1 < n && sqlText[i+1] == '$' {
 			inDollar = !inDollar
 			cur.WriteString("$$")
 			i += 2
 			continue
 		}
-		// 语句边界
+		// statement boundary
 		if c == ';' && !inDollar {
 			stmt := strings.TrimSpace(cur.String())
 			if stmt != "" {
